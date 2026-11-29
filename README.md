@@ -237,3 +237,8 @@ Migration 000019 adds parks and hospitals. Parks require the road extension
 and add recreation coverage for six residents each. The hospital requires a
 clinic and adds healthcare coverage for twelve residents. Recreation can
 raise wellbeing, which remains capped at 100%.
+
+### Phase 0 discovery baseline
+
+See the [discovery baseline](docs/phase-zero.md) for the pilot datasets,
+first release boundary, economy, art direction, and acceptance matrix.
