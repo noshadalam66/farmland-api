@@ -47,6 +47,8 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.equal(connected.town.buildings[0].kind, 'road');
   assert.equal((await send(command(connected.revision, 'build_town', 'road'))).json().code, 'town_building_limit');
 
+  assert.equal((await send(command(connected.revision, 'build_town', 'park'))).json().code, 'town_requires_road_extension');
+  assert.equal((await send(command(connected.revision, 'build_town', 'hospital'))).json().code, 'town_requires_clinic');
   assert.equal((await send(command(connected.revision, 'build_town', 'workshop'))).json().code, 'town_requires_cottage');
   const buy = command(connected.revision, 'build_town', 'cottage');
   const attempts = await Promise.all([send(buy), send(buy, 'second')]);
@@ -82,10 +84,10 @@ test('town buildings charge once and residents arrive from server time', async (
   await pool.query("UPDATE farm_town_buildings SET built_at = now() - interval '24 hours' WHERE player_uid = $1 AND kind = 'cottage'", [uid]);
   const grown = (await load('second')).json();
   assert.equal(grown.town.residents, 6);
-  assert.deepEqual(grown.town.capacities, { water: 12, power: 0, wastewater: 0, jobs: 4, education: 6, health: 8 });
-  assert.deepEqual(grown.town.served, { water: 6, power: 0, wastewater: 0, jobs: 4, education: 6, health: 6 });
+  assert.deepEqual(grown.town.capacities, { water: 12, power: 0, wastewater: 0, jobs: 4, education: 6, health: 8, recreation: 0 });
+  assert.deepEqual(grown.town.served, { water: 6, power: 0, wastewater: 0, jobs: 4, education: 6, health: 6, recreation: 0 });
   assert.equal(grown.town.wellbeing, 77);
-  assert.deepEqual((await load('other')).json().town.served, { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0 });
+  assert.deepEqual((await load('other')).json().town.served, { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0 });
 
   const order = { commandId: randomUUID(), expectedRevision: grown.revision, action: 'fulfil_town_order',
     orderKey: 'wheat_supply', orderDate: grown.townOrders.date };
@@ -161,5 +163,22 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.equal(resumed.town.nextResidentAt, null);
   assert.equal(resumed.town.served.power, 18);
   assert.equal(resumed.town.served.wastewater, 18);
+
+  await pool.query('UPDATE starter_farms SET coins = 100 WHERE player_uid = $1', [uid]);
+  next = (await load('first')).json();
+  await build('hospital');
+  assert.equal(next.town.served.health, 18);
+  assert.equal((await send(command(next.revision, 'build_town', 'hospital'))).json().code, 'town_building_limit');
+
+  const wellbeingBeforePark = next.town.wellbeing;
+  const park = command(next.revision, 'build_town', 'park');
+  const parkResults = await Promise.all([send(park), send(park, 'second')]);
+  assert.deepEqual(parkResults.map((result) => result.statusCode), [200, 200]);
+  next = parkResults[0].json();
+  assert.deepEqual(parkResults[1].json(), next);
+  assert.equal(next.town.served.recreation, 6);
+  assert.ok(next.town.wellbeing > wellbeingBeforePark);
+  assert.ok(next.town.wellbeing <= 100);
+  assert.deepEqual((await load('second')).json().town, next.town);
 
 });

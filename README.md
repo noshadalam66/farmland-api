@@ -232,3 +232,8 @@ Existing cottages keep their saved occupancy schedule. The town snapshot
 reports service coverage, wellbeing across six services, and the next
 scheduled arrival. Resident growth and daily contract eligibility use
 server time.
+
+Migration 000019 adds parks and hospitals. Parks require the road extension
+and add recreation coverage for six residents each. The hospital requires a
+clinic and adds healthcare coverage for twelve residents. Recreation can
+raise wellbeing, which remains capped at 100%.
