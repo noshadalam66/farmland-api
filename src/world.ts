@@ -2,13 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { createTerrainPreview, PreviewArea } from './terrain-preview.js';
 
-type WorldSelection = {
-  requestId: string;
-  latitude: number;
-  longitude: number;
-  areaKm2: 1 | 4 | 9;
-};
+type WorldSelection = PreviewArea & { requestId: string };
 
 type WorldSubmission = WorldSelection & { replaceFailedRequestId?: string };
 
@@ -19,6 +15,12 @@ type WorldRequest = WorldSelection & {
   failureCode: string | null;
 };
 
+const areaProperties = {
+    latitude: { type: 'number', minimum: -80, maximum: 80 },
+    longitude: { type: 'number', minimum: -180, exclusiveMaximum: 180 },
+    areaKm2: { type: 'integer', enum: [1, 4, 9] },
+} as const;
+
 const selectionSchema = {
   type: 'object',
   additionalProperties: false,
@@ -26,9 +28,7 @@ const selectionSchema = {
   properties: {
     requestId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     replaceFailedRequestId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
-    latitude: { type: 'number', minimum: -80, maximum: 80 },
-    longitude: { type: 'number', minimum: -180, exclusiveMaximum: 180 },
-    areaKm2: { type: 'integer', enum: [1, 4, 9] },
+    ...areaProperties,
   },
 } as const;
 
@@ -85,7 +85,20 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string) {
+export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>) {
+  if (preview) {
+    api.post<{ Body: PreviewArea }>('/world/preview', {
+      schema: { body: {
+        type: 'object', additionalProperties: false,
+        required: ['latitude', 'longitude', 'areaKm2'], properties: areaProperties,
+      } },
+    }, async (request, reply) => {
+      const result = await preview(request.playerUid, request.body);
+      if (result.status !== 200) return reply.code(result.status).send({ code: result.code });
+      return result.preview;
+    });
+  }
+
   api.get('/world', async (request, reply) => {
     const world = await store.load(request.playerUid);
     if (!world) return reply.code(404).send({ code: 'world_not_found' });
