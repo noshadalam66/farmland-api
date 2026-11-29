@@ -242,3 +242,8 @@ raise wellbeing, which remains capped at 100%.
 
 See the [discovery baseline](docs/phase-zero.md) for the pilot datasets,
 first release boundary, economy, art direction, and acceptance matrix.
+
+### Shared staging services
+
+The [staging guide](deploy/README.md) runs the API and terrain worker
+from one image against the same database and terrain directory.

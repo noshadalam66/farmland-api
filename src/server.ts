@@ -1,6 +1,8 @@
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { FarmStore } from './farm.js';
 import { LeaderboardStore } from './leaderboard.js';
@@ -17,6 +19,10 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   leaderboard: new LeaderboardStore(pool),
   worldStore: new WorldStore(pool),
   terrainRoot: TERRAIN_ROOT,
+  checkReady: async () => {
+    await pool.query('SELECT 1 FROM starter_farms LIMIT 1');
+    if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);
+  },
   verifyToken: (token: string) => getAuth().verifyIdToken(token),
 } : undefined;
 if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
