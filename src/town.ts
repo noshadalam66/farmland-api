@@ -1,10 +1,10 @@
 import type { PoolClient } from 'pg';
 
 export const buildingKinds = ['road', 'cottage', 'water_tower', 'workshop', 'school', 'clinic', 'road_extension',
-  'power_station', 'water_treatment', 'rowhouse'] as const;
+  'power_station', 'water_treatment', 'rowhouse', 'park', 'hospital'] as const;
 export type BuildingKind = typeof buildingKinds[number];
 
-type Service = 'water' | 'power' | 'wastewater' | 'jobs' | 'education' | 'health';
+type Service = 'water' | 'power' | 'wastewater' | 'jobs' | 'education' | 'health' | 'recreation';
 type BuildingOption = {
   price: number;
   limit: number;
@@ -24,12 +24,14 @@ const catalog: Record<BuildingKind, BuildingOption> = {
   power_station: { price: 20, limit: 2, housing: 0, requires: 'road', service: 'power', capacity: 12 },
   water_treatment: { price: 18, limit: 2, housing: 0, requires: 'road', service: 'wastewater', capacity: 12 },
   rowhouse: { price: 30, limit: 2, housing: 6, requires: 'road_extension' },
+  park: { price: 16, limit: 2, housing: 0, requires: 'road_extension', service: 'recreation', capacity: 6 },
+  hospital: { price: 28, limit: 1, housing: 0, requires: 'clinic', service: 'health', capacity: 12 },
   clinic: { price: 20, limit: 2, housing: 0, requires: 'cottage', service: 'health', capacity: 8 },
 };
 const residentIntervalSeconds = 60;
 
 export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string };
-export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_utilities' | 'town_building_limit';
+export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_clinic' | 'town_requires_utilities' | 'town_building_limit';
 
 const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind,
   'builtAt', to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`;
@@ -47,7 +49,7 @@ export function townState(buildings: TownBuilding[], now: Date) {
   let residents = 0;
   let housingCapacity = 0;
   let nextArrival = Infinity;
-  const capacities: Record<Service, number> = { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0 };
+  const capacities: Record<Service, number> = { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0 };
   for (const building of buildings) {
     const { housing, service, capacity } = catalog[building.kind];
     if (service && capacity) capacities[service] += capacity;
@@ -67,10 +69,12 @@ export function townState(buildings: TownBuilding[], now: Date) {
     jobs: Math.min(residents, capacities.jobs),
     education: Math.min(residents, capacities.education),
     health: Math.min(residents, capacities.health),
+    recreation: Math.min(residents, capacities.recreation),
   };
-  const wellbeing = residents === 0 ? 0 : Math.round(
-    40 + (10 / residents) * (served.water + served.power + served.wastewater + served.jobs + served.education + served.health),
-  );
+  const wellbeing = residents === 0 ? 0 : Math.min(100, Math.round(
+    40 + (10 / residents) * (served.water + served.power + served.wastewater +
+      served.jobs + served.education + served.health + served.recreation),
+  ));
   return { buildings, housingCapacity, residents, residentIntervalSeconds, catalog, capacities, served, wellbeing,
     utilityHousingCapacity: utilityHousingCapacity(capacities),
     nextResidentAt: Number.isFinite(nextArrival) ? new Date(nextArrival).toISOString() : null };
@@ -81,6 +85,7 @@ export function constructionPrice(kind: BuildingKind, town: ReturnType<typeof to
   const option = catalog[kind];
   if (option.requires && !town.buildings.some((building) => building.kind === option.requires)) {
     if (option.requires === 'road_extension') return 'town_requires_road_extension';
+    if (option.requires === 'clinic') return 'town_requires_clinic';
     return option.requires === 'road' ? 'town_requires_road' : 'town_requires_cottage';
   }
   if (town.buildings.filter((building) => building.kind === kind).length >= option.limit) return 'town_building_limit';
