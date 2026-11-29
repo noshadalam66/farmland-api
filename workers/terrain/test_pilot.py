@@ -31,6 +31,10 @@ class PilotTerrainTest(unittest.TestCase):
                     self.assertEqual(manifest["waterMask"]["sourceId"], water_id)
                     self.assertEqual(manifest["areaKm2"], axis * axis)
                     self.assertEqual(manifest["sampleSpacingMeters"], 31.25)
+                    overview = manifest["overview"]
+                    self.assertLess(overview["minElevationMeters"], overview["maxElevationMeters"])
+                    self.assertTrue(0 <= overview["steepLandPercent"] <= 100)
+                    self.assertTrue(0 <= overview["waterPercent"] <= 100)
                     self.assertEqual(len(manifest["chunks"]), axis * axis)
                     tiles = {}
                     for chunk in manifest["chunks"]:

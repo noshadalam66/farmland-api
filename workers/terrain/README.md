@@ -156,3 +156,11 @@ directory with the two test paths set as described above.
 The pilot check regenerates all three area presets, checks finite heights,
 coastal classification, tile seams, and uncovered requests, then removes
 its temporary outputs.
+
+### Terrain overview
+
+New packages include an optional manifest overview with sampled minimum
+and maximum elevation, the share of terrain samples at or above 15% grade,
+and estimated water coverage when a mask is available. Steepness uses
+the local height grid spacing and excludes masked water. The values are
+terrain summaries at sampling resolution. Existing manifests remain valid.

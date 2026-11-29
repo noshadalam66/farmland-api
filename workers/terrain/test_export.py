@@ -6,12 +6,25 @@ import unittest
 import numpy as np
 from osgeo import gdal, ogr, osr
 
-from export import export
+from export import export, terrain_overview
 
 gdal.UseExceptions()
 
 
 class TerrainExportTest(unittest.TestCase):
+    def test_overview_uses_grade_and_excludes_water_from_steep_land(self):
+        heights = np.array([[0, 3, 6], [0, 3, 6], [0, 3, 6]], dtype=np.float32)
+        water = np.array([[0, 0, 1], [0, 0, 1], [0, 0, 1]], dtype=np.uint8)
+        self.assertEqual(terrain_overview(heights, 10, water), {
+            "minElevationMeters": 0,
+            "maxElevationMeters": 6,
+            "steepLandPercent": 100,
+            "waterPercent": 33.33,
+        })
+        self.assertIsNone(terrain_overview(heights, 10, None)["waterPercent"])
+        self.assertIsNone(terrain_overview(heights, 10, np.ones_like(water))["steepLandPercent"])
+        self.assertEqual(terrain_overview(np.zeros_like(heights), 10, None)["steepLandPercent"], 0)
+
     def test_chunks_share_edges_and_reject_missing_coverage(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -31,6 +44,7 @@ class TerrainExportTest(unittest.TestCase):
             self.assertEqual(len(manifest["chunks"]), 4)
             self.assertEqual(manifest["samplesPerChunkAxis"], 33)
             self.assertEqual(manifest["sampleSpacingMeters"], 31.25)
+            self.assertIsNone(manifest["overview"]["waterPercent"])
 
             def heights(x, y):
                 return np.fromfile(output / f"height-{x}-{y}.f32", dtype="<f4").reshape(33, 33)
