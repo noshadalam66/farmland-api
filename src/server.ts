@@ -6,6 +6,7 @@ import { access } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { FarmStore } from './farm.js';
 import { LeaderboardStore } from './leaderboard.js';
+import { ProfileStore } from './profile.js';
 import { WorldStore } from './world.js';
 
 const { DATABASE_URL, FIREBASE_PROJECT_ID, WEB_ORIGIN, TERRAIN_ROOT, PORT } = process.env;
@@ -18,6 +19,7 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   store: new FarmStore(pool),
   leaderboard: new LeaderboardStore(pool),
   worldStore: new WorldStore(pool),
+  profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
   checkReady: async () => {
     await pool.query('SELECT 1 FROM starter_farms LIMIT 1');

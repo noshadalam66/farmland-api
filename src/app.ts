@@ -7,12 +7,14 @@ import { buildingKinds } from './town.js';
 import { millActions } from './mill.js';
 import { animalSaleActions, animalSpecies } from './livestock.js';
 import { crops, type FarmCommand, type FarmStore } from './farm.js';
+import { registerProfileRoutes, type ProfileStore } from './profile.js';
 import { registerWorldRoutes, type WorldStore } from './world.js';
 
 type FarmServices = {
   store: Pick<FarmStore, 'load' | 'execute'>;
   leaderboard?: LeaderboardStore;
   worldStore?: WorldStore;
+  profileStore?: ProfileStore;
   terrainRoot?: string;
   checkReady?: () => Promise<void>;
   verifyToken: (token: string) => Promise<{ uid: string }>;
@@ -93,6 +95,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     });
     farmApi.decorateRequest('playerUid', '');
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
+    if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot);
     farmApi.get('/farm', async (request) => services.store.load(request.playerUid));
     farmApi.post<{ Body: FarmCommand }>('/farm/commands', {
