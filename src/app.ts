@@ -8,6 +8,7 @@ import { millActions } from './mill.js';
 import { animalSaleActions, animalSpecies } from './livestock.js';
 import { crops, type FarmCommand, type FarmStore } from './farm.js';
 import { registerProfileRoutes, type ProfileStore } from './profile.js';
+import type { createTerrainPreview } from './terrain-preview.js';
 import { registerWorldRoutes, type WorldStore } from './world.js';
 
 type FarmServices = {
@@ -16,6 +17,7 @@ type FarmServices = {
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
   terrainRoot?: string;
+  terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
   verifyToken: (token: string) => Promise<{ uid: string }>;
 };
@@ -96,7 +98,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     farmApi.decorateRequest('playerUid', '');
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
-    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot);
+    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview);
     farmApi.get('/farm', async (request) => services.store.load(request.playerUid));
     farmApi.post<{ Body: FarmCommand }>('/farm/commands', {
       schema: { body: commandSchema },

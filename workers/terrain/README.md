@@ -164,3 +164,17 @@ and maximum elevation, the share of terrain samples at or above 15% grade,
 and estimated water coverage when a mask is available. Steepness uses
 the local height grid spacing and excludes masked water. The values are
 terrain summaries at sampling resolution. Existing manifests remain valid.
+
+### Preview an area before generation
+
+When the API has the same read-only dataset mounts and `TERRAIN_SOURCE`
+settings as the worker, authenticated clients can POST to
+`/v1/world/preview` with latitude, longitude, and areaKm2. The response
+includes elevation, grade, and water coverage at the generation grid
+resolution. No world record or terrain files are created. Uncovered areas
+return 422, and an occupied preview slot returns 429. Without source
+configuration, the preview route is unavailable and normal world requests
+still work.
+
+Run the same sample directly with the exporter by replacing the output
+directory argument with `--preview`. The command writes JSON to stdout.

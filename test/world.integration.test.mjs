@@ -9,6 +9,7 @@ import pg from 'pg';
 import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
 import { WorldStore } from '../dist/world.js';
+import { createTerrainPreview } from '../dist/terrain-preview.js';
 import { processTerrainJob } from '../dist/terrain-job.js';
 
 test('world selection is private, bounded, and safe to retry', async (t) => {
@@ -178,10 +179,17 @@ test('a selected world serves real terrain to a second session of the same accou
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
+  const config = {
+    root, source: realSource, sourceId: 'USGS-3DEP',
+    python: process.env.TERRAIN_PYTHON ?? 'python3',
+    exporter: fileURLToPath(new URL('../workers/terrain/export.py', import.meta.url)),
+    water: { source: realWater, sourceId: 'Census-TIGER-2024' },
+  };
   const app = createApp({
     store: new FarmStore(pool),
     worldStore: new WorldStore(pool),
     terrainRoot: root,
+    terrainPreview: createTerrainPreview(config),
     verifyToken: async (token) => ({ uid: token === 'other-account' ? randomUUID() : uid }),
   });
   t.after(async () => {
@@ -194,12 +202,6 @@ test('a selected world serves real terrain to a second session of the same accou
     }
   });
 
-  const config = {
-    root, source: realSource, sourceId: 'USGS-3DEP',
-    python: process.env.TERRAIN_PYTHON ?? 'python3',
-    exporter: fileURLToPath(new URL('../workers/terrain/export.py', import.meta.url)),
-    water: { source: realWater, sourceId: 'Census-TIGER-2024' },
-  };
   const post = (payload) => app.inject({
     method: 'POST', url: '/v1/world', payload,
     headers: { authorization: 'Bearer first-session' },
@@ -207,6 +209,20 @@ test('a selected world serves real terrain to a second session of the same accou
   const get = (url, token = 'second-session') =>
     app.inject({ url, headers: { authorization: `Bearer ${token}` } });
   const terrain = (name, token) => get('/v1/world/terrain/' + name, token);
+
+  const preview = (payload, token = 'first-session') => app.inject({
+    method: 'POST', url: '/v1/world/preview', payload,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+  const supported = { latitude: 37.7598, longitude: -122.499, areaKm2: 9 };
+  assert.equal((await preview(supported, null)).statusCode, 401);
+  assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
+  const previewed = await preview(supported);
+  assert.equal(previewed.statusCode, 200);
+  assert.equal(previewed.json().sourceId, config.sourceId);
+  assert.equal(previewed.json().waterSourceId, config.water.sourceId);
+  assert.equal((await get('/v1/world')).statusCode, 404);
+  assert.equal((await preview({ ...supported, latitude: 0, longitude: 0 })).statusCode, 422);
 
   const outside = { requestId: randomUUID(), latitude: 0, longitude: 0, areaKm2: 9 };
   assert.equal((await post(outside)).statusCode, 201);
@@ -230,6 +246,7 @@ test('a selected world serves real terrain to a second session of the same accou
   const manifest = response.json();
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
+  assert.deepEqual(manifest.overview, previewed.json().overview);
   assert.equal(manifest.sourceId, 'USGS-3DEP');
   assert.equal(manifest.waterMask.sourceId, 'Census-TIGER-2024');
 

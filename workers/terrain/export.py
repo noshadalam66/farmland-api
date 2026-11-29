@@ -85,6 +85,10 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
         raise TerrainCoverageError("Elevation source does not cover the requested area.")
 
     water = rasterize_water(water_source, grid) if water_source is not None else None
+    overview = terrain_overview(heights, spacing, water)
+    if output is None:
+        return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview}
+
     chunks = []
     output.mkdir()
     try:
@@ -113,7 +117,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "sampleSpacingMeters": spacing,
             "encoding": "float32-le",
             "chunks": chunks,
-            "overview": terrain_overview(heights, spacing, water),
+            "overview": overview,
         }
         if water is not None:
             manifest["waterMask"] = {"sourceId": water_source_id, "encoding": "uint8", "waterValue": 1}
@@ -128,7 +132,8 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--preview", action="store_true")
     parser.add_argument("--source-id", required=True)
     parser.add_argument("--latitude", type=float, required=True)
     parser.add_argument("--longitude", type=float, required=True)
@@ -136,11 +141,15 @@ def main():
     parser.add_argument("--water-source", type=Path)
     parser.add_argument("--water-source-id")
     args = parser.parse_args()
+    if args.preview == (args.output is not None):
+        parser.error("Supply either an output directory or --preview.")
     try:
-        export(
+        result = export(
             args.source, args.source_id, args.latitude, args.longitude, args.area_km2,
             args.output, args.water_source, args.water_source_id,
         )
+        if args.preview:
+            print(json.dumps(result))
     except TerrainCoverageError as error:
         parser.exit(3, f"{error}\n")
     except (OSError, RuntimeError, ValueError) as error:

@@ -8,11 +8,21 @@ services:
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_credentials
       WEB_ORIGIN: ${WEB_ORIGIN:?Set the staging web origin}
       TERRAIN_ROOT: /terrain
+      TERRAIN_SOURCE: ${TERRAIN_SOURCE:?Set the elevation path inside the dataset mount}
+      TERRAIN_SOURCE_ID: ${TERRAIN_SOURCE_ID:?Set the elevation release identifier}
+      TERRAIN_WATER_SOURCE: ${TERRAIN_WATER_SOURCE:-}
+      TERRAIN_WATER_SOURCE_ID: ${TERRAIN_WATER_SOURCE_ID:-}
     secrets: [firebase_credentials]
     volumes:
       - type: bind
         source: ${FARMLAND_TERRAIN_DIR:?Set the absolute terrain directory}
         target: /terrain
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FARMLAND_DATASETS_DIR:?Set the absolute dataset directory}
+        target: /datasets
         read_only: true
         bind:
           create_host_path: false
