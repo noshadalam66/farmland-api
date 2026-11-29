@@ -39,6 +39,18 @@ def rasterize_water(source, elevation_grid):
     return mask.GetRasterBand(1).ReadAsArray()
 
 
+def terrain_overview(heights, spacing, water):
+    north_grade, east_grade = np.gradient(heights.astype(np.float64), spacing)
+    steep = np.hypot(north_grade, east_grade) >= 0.15
+    land = np.ones_like(steep) if water is None else water == 0
+    return {
+        "minElevationMeters": round(float(heights.min()), 2),
+        "maxElevationMeters": round(float(heights.max()), 2),
+        "steepLandPercent": round(float(steep[land].mean()) * 100, 2) if land.any() else None,
+        "waterPercent": round(float((water != 0).mean()) * 100, 2) if water is not None else None,
+    }
+
+
 def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
@@ -101,6 +113,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "sampleSpacingMeters": spacing,
             "encoding": "float32-le",
             "chunks": chunks,
+            "overview": terrain_overview(heights, spacing, water),
         }
         if water is not None:
             manifest["waterMask"] = {"sourceId": water_source_id, "encoding": "uint8", "waterValue": 1}
