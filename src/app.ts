@@ -14,6 +14,7 @@ type FarmServices = {
   leaderboard?: LeaderboardStore;
   worldStore?: WorldStore;
   terrainRoot?: string;
+  checkReady?: () => Promise<void>;
   verifyToken: (token: string) => Promise<{ uid: string }>;
 };
 
@@ -64,6 +65,16 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
   app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/readyz', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!services?.checkReady) return reply.code(503).send({ status: 'unavailable' });
+    try {
+      await services.checkReady();
+      return { status: 'ready' };
+    } catch {
+      return reply.code(503).send({ status: 'unavailable' });
+    }
+  });
   if (!services) return app;
 
   if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'] });
