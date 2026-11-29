@@ -257,3 +257,12 @@ transition and leaves the coin wallet unchanged. The normal command receipt
 makes retries safe. Existing farms and historical receipts retain ownership.
 Release the updated client alongside the API so new accounts can use the
 purchase control.
+
+### Account profiles
+
+Apply migration 000021 before deploying. Authenticated clients use
+`GET /v1/profile` and `PUT /v1/profile`. Send `displayName`, `farmName`, and
+the last read `expectedRevision` on edit. A missing profile returns empty
+names at revision zero. A stale edit returns HTTP 409 and the latest profile.
+The routes derive ownership from the Firebase UID and do not publish
+profile names on the leaderboard.
