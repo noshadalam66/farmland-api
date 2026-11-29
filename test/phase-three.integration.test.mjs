@@ -44,7 +44,8 @@ test('the farming loop works across sessions with real crop timers', {
     wait(Math.max(0, ...plots.map((plot) => Date.parse(plot.readyAt) - Date.parse(state.serverTime))) + 250);
 
   const fresh = await request('first-session');
-  const rice = await submit('first-session', fresh, 'plant', { crop: 'rice' });
+  const acquired = await submit('first-session', fresh, 'buy_starter_parcel');
+  const rice = await submit('first-session', acquired, 'plant', { crop: 'rice' });
   assert.equal(rice.plot.crop, 'rice');
   const early = command(rice, 'harvest');
   assert.equal((await request('first-session', early, 409)).code, 'crop_not_ready');
