@@ -1,0 +1,63 @@
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+from export import TerrainCoverageError, export
+
+
+raster = os.environ.get("TEST_TERRAIN_SOURCE")
+water_source = os.environ.get("TEST_TERRAIN_WATER_SOURCE")
+
+
+@unittest.skipUnless(raster and water_source, "Set both real pilot dataset paths.")
+class PilotTerrainTest(unittest.TestCase):
+    def test_real_pilot_presets_and_coverage(self):
+        center = (37.7598, -122.499)
+        elevation_id = "USGS-3DEP/USGS_13_n38w123_20220810"
+        water_id = "TIGER2024/tl_2024_06075_areawater"
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for axis in (1, 2, 3):
+                with self.subTest(area=axis * axis):
+                    target = root / str(axis)
+                    export(Path(raster), elevation_id, *center, axis * axis, target,
+                           Path(water_source), water_id)
+                    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["sourceId"], elevation_id)
+                    self.assertEqual(manifest["waterMask"]["sourceId"], water_id)
+                    self.assertEqual(manifest["areaKm2"], axis * axis)
+                    self.assertEqual(manifest["sampleSpacingMeters"], 31.25)
+                    self.assertEqual(len(manifest["chunks"]), axis * axis)
+                    tiles = {}
+                    for chunk in manifest["chunks"]:
+                        x, y = chunk["x"], chunk["y"]
+                        heights = np.fromfile(target / chunk["file"], dtype="<f4").reshape(33, 33)
+                        water = np.fromfile(target / chunk["waterFile"], dtype=np.uint8).reshape(33, 33)
+                        self.assertTrue(np.isfinite(heights).all())
+                        self.assertTrue(np.isin(water, (0, 1)).all())
+                        tiles[x, y] = (heights, water)
+
+                    self.assertEqual(set(tiles), {(x, y) for x in range(axis) for y in range(axis)})
+                    for (x, y), layers in tiles.items():
+                        for layer_index, layer in enumerate(layers):
+                            if x > 0:
+                                np.testing.assert_array_equal(layer[:, 0], tiles[x - 1, y][layer_index][:, -1])
+                            if y > 0:
+                                np.testing.assert_array_equal(layer[0, :], tiles[x, y - 1][layer_index][-1, :])
+
+                    if axis == 3:
+                        masks = np.concatenate([water.ravel() for _, water in tiles.values()])
+                        self.assertEqual(set(masks), {0, 1})
+
+            missing = root / "uncovered"
+            with self.assertRaises(TerrainCoverageError):
+                export(Path(raster), elevation_id, 0, 0, 1, missing, Path(water_source), water_id)
+            self.assertFalse(missing.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

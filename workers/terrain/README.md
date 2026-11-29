@@ -143,3 +143,16 @@ account's Firebase ID token, and `FARMLAND_TERRAIN_PACKAGE` to a new output
 directory. Run `node test/phase-two-acceptance.mjs`. This waits for the
 worker and saves the verified package for the client repository's Unity
 mesh check.
+
+### Phase 0 pilot validation
+
+After preparing the real pilot raster and water shapefile, run from this
+directory with the two test paths set as described above.
+
+```sh
+/usr/bin/python3 -m unittest -v test_export test_pilot
+```
+
+The pilot check regenerates all three area presets, checks finite heights,
+coastal classification, tile seams, and uncovered requests, then removes
+its temporary outputs.
