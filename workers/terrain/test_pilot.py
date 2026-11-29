@@ -21,16 +21,18 @@ class PilotTerrainTest(unittest.TestCase):
         water_id = "TIGER2024/tl_2024_06075_areawater"
         with TemporaryDirectory() as scratch:
             root = Path(scratch)
-            for axis in (1, 2, 3):
-                with self.subTest(area=axis * axis):
-                    target = root / str(axis)
+            for axis, side_meters in ((1, None), (2, None), (3, None), (3, 2500)):
+                with self.subTest(area=axis * axis, side_meters=side_meters):
+                    target = root / f"{axis}-{side_meters}"
                     export(Path(raster), elevation_id, *center, axis * axis, target,
-                           Path(water_source), water_id)
+                           Path(water_source), water_id, side_meters)
                     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
                     self.assertEqual(manifest["sourceId"], elevation_id)
                     self.assertEqual(manifest["waterMask"]["sourceId"], water_id)
                     self.assertEqual(manifest["areaKm2"], axis * axis)
-                    self.assertEqual(manifest["sampleSpacingMeters"], 31.25)
+                    self.assertEqual(manifest.get("sideMeters"), side_meters)
+                    expected_spacing = (side_meters or axis * 1000) / (axis * 32)
+                    self.assertEqual(manifest["sampleSpacingMeters"], expected_spacing)
                     overview = manifest["overview"]
                     self.assertLess(overview["minElevationMeters"], overview["maxElevationMeters"])
                     self.assertTrue(0 <= overview["steepLandPercent"] <= 100)

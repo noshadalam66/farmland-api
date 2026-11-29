@@ -49,6 +49,8 @@ test('world selection is private, bounded, and safe to retry', async (t) => {
     { latitude: 81 },
     { longitude: 180 },
     { areaKm2: 2 },
+    { sideMeters: 499 },
+    { sideMeters: 2500 },
     { latitude: '25.29' },
     { worldId: randomUUID() },
   ]) {
@@ -71,13 +73,15 @@ test('world selection is private, bounded, and safe to retry', async (t) => {
   const reused = await request('same-account', { ...selection, areaKm2: 9 });
   assert.equal(reused.statusCode, 409);
   assert.equal(reused.json().code, 'request_id_reused');
+  assert.equal((await request('same-account', { ...selection, sideMeters: 1800 })).json().code,
+    'request_id_reused');
   const secondWorld = await request('same-account', { ...selection, requestId: randomUUID() });
   assert.equal(secondWorld.statusCode, 409);
   assert.equal(secondWorld.json().code, 'world_already_exists');
 
   const replacement = {
     ...selection, requestId: randomUUID(), replaceFailedRequestId: selection.requestId,
-    latitude: 37.77, longitude: -122.42,
+    latitude: 37.77, longitude: -122.42, sideMeters: 1750,
   };
   assert.equal((await request('same-account', replacement)).statusCode, 409);
   assert.equal((await request('other-account', replacement)).statusCode, 409);
@@ -99,6 +103,7 @@ test('world selection is private, bounded, and safe to retry', async (t) => {
   assert.equal(recovered.worldId, world.worldId);
   assert.equal(recovered.requestId, replacement.requestId);
   assert.equal(recovered.latitude, replacement.latitude);
+  assert.equal(recovered.sideMeters, 1750);
   assert.equal(recovered.status, 'queued');
   assert.equal(recovered.failureCode, null);
   assert.equal((await request('same-account', selection)).statusCode, 409);
@@ -214,7 +219,7 @@ test('a selected world serves real terrain to a second session of the same accou
     method: 'POST', url: '/v1/world/preview', payload,
     headers: token ? { authorization: `Bearer ${token}` } : {},
   });
-  const supported = { latitude: 37.7598, longitude: -122.499, areaKm2: 9 };
+  const supported = { latitude: 37.7598, longitude: -122.499, areaKm2: 9, sideMeters: 2500 };
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
   const previewed = await preview(supported);
@@ -230,7 +235,7 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal((await get('/v1/world')).json().failureCode, 'terrain_outside_coverage');
 
   const selection = {
-    requestId: randomUUID(), latitude: 37.7598, longitude: -122.499, areaKm2: 9,
+    requestId: randomUUID(), ...supported,
     replaceFailedRequestId: outside.requestId,
   };
   const submitted = await post(selection);
@@ -240,12 +245,16 @@ test('a selected world serves real terrain to a second session of the same accou
 
   const ready = (await get('/v1/world')).json();
   assert.equal(ready.status, 'ready');
+  assert.equal(ready.sideMeters, 2500);
   assert.equal(ready.worldId, submitted.json().worldId);
   const response = await terrain('manifest.json');
   assert.equal(response.statusCode, 200);
   const manifest = response.json();
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
+  assert.equal(manifest.sideMeters, 2500);
+  assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
+  assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });
   assert.deepEqual(manifest.overview, previewed.json().overview);
   assert.equal(manifest.sourceId, 'USGS-3DEP');
   assert.equal(manifest.waterMask.sourceId, 'Census-TIGER-2024');

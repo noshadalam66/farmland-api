@@ -178,3 +178,17 @@ still work.
 
 Run the same sample directly with the exporter by replacing the output
 directory argument with `--preview`. The command writes JSON to stdout.
+
+### Custom square boundaries
+
+Apply database migration 000022 before deploying the API and worker.
+The preview and generation requests accept optional integer `sideMeters`
+from 500 to 3000. When a width is provided, `areaKm2` remains the existing
+tile-layout field and must equal the square of the width rounded up to
+whole kilometres. A 2500 m side uses the 3×3 layout (`areaKm2: 9`) and
+covers 6.25 km². The manifest includes the exact side and sample spacing.
+Omit the width for an existing 1, 4, or 9 km² preset.
+
+Deploy the client with the API and worker before using custom widths.
+Older clients can still read presets, while custom manifests need the
+updated mesh loader.
