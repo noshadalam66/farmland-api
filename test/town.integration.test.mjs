@@ -33,7 +33,7 @@ test('town buildings charge once and residents arrive from server time', async (
   });
 
   assert.equal((await send(command(0, 'build_town', 'road'))).json().code, 'town_requires_expansion');
-  await pool.query('UPDATE starter_farms SET coins = 60 WHERE player_uid = $1', [uid]);
+  await pool.query('UPDATE starter_farms SET coins = 60, starter_parcel_owned = true WHERE player_uid = $1', [uid]);
   const expansion = (await send(command(0, 'buy_parcel'))).json();
   assert.equal(expansion.expansion.owned, true);
   assert.equal((await send(command(expansion.revision, 'build_town', 'cottage'))).json().code, 'town_requires_road');

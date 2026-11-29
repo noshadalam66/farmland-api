@@ -54,19 +54,32 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
     action: 'buy_bakery' })).json().code, 'bakery_requires_mill');
   assert.deepEqual(initial.cropGrowthMilliseconds, { wheat: 60_000, corn: 90_000, rice: 120_000 });
   assert.equal(initial.plot, null);
-  const plant = { commandId: randomUUID(), expectedRevision: 0, action: 'plant' };
-  assert.equal((await submit('android', { ...plant, expectedRevision: '0' })).statusCode, 400);
+  assert.deepEqual(initial.starterParcel, { owned: false, price: 5, voucherBalance: 5 });
+  const claim = { commandId: randomUUID(), expectedRevision: initial.revision, action: 'buy_starter_parcel' };
+  assert.equal((await submit('android', { ...claim, action: 'plant' })).json().code, 'parcel_not_owned');
+  assert.equal((await submit('android', { ...claim, action: 'buy_parcel' })).json().code, 'parcel_not_owned');
+  assert.equal((await submit('android', { ...claim, crop: 'rice' })).statusCode, 400);
+  const claims = await Promise.all([submit('android', claim), submit('web', claim)]);
+  assert.deepEqual(claims.map((result) => result.statusCode), [200, 200]);
+  const claimed = claims[0].json();
+  assert.deepEqual(claims[1].json(), claimed);
+  assert.deepEqual(claimed.starterParcel, { owned: true, price: 5, voucherBalance: 0 });
+  assert.equal(claimed.wallet.coins, initial.wallet.coins);
+  assert.equal((await submit('web', { ...claim, commandId: randomUUID(),
+    expectedRevision: claimed.revision })).json().code, 'parcel_already_owned');
+  const plant = { commandId: randomUUID(), expectedRevision: claimed.revision, action: 'plant' };
+  assert.equal((await submit('android', { ...plant, expectedRevision: '1' })).statusCode, 400);
   const planted = await submit('android', plant);
   assert.equal(planted.statusCode, 200);
   const plantState = planted.json();
   const browserState = (await load('web')).json();
-  assert.equal(browserState.revision, 1);
+  assert.equal(browserState.revision, claimed.revision + 1);
   assert.deepEqual(browserState.plot, plantState.plot);
   assert.equal(Date.parse(browserState.plot.readyAt) - Date.parse(browserState.plot.plantedAt), initial.cropGrowthMilliseconds.wheat);
   assert.equal((await load('other')).json().revision, 0);
   assert.equal((await submit('ios', { ...plant, action: 'harvest' })).json().code, 'command_id_reused');
 
-  const harvest = { commandId: randomUUID(), expectedRevision: 1, action: 'harvest' };
+  const harvest = { commandId: randomUUID(), expectedRevision: browserState.revision, action: 'harvest' };
   assert.equal((await submit('ios', harvest)).json().code, 'crop_not_ready');
   // Advance the stored timer so the test can exercise harvest without waiting a minute.
   await pool.query(
@@ -90,7 +103,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.deepEqual((await submit('android', plant)).json(), plantState);
 
   const final = (await load('android')).json();
-  assert.equal(final.revision, 2);
+  assert.equal(final.revision, claimed.revision + 2);
   assert.deepEqual(final.inventory, { wheat: 1, corn: 0, rice: 0, milk: 0, eggs: 0, flour: 0, bread: 0 });
   assert.equal(final.plot, null);
 
@@ -124,7 +137,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   }
   assert.deepEqual((await load('android')).json().inventory, { wheat: 1, corn: 1, rice: 1, milk: 0, eggs: 0, flour: 0, bread: 0 });
 
-  const legacyReceipt = { ...plantState, inventory: { wheat: 0 },
+  const legacyReceipt = { ...plantState, starterParcel: undefined, inventory: { wheat: 0 },
     plot: { plantedAt: plantState.plot.plantedAt, readyAt: plantState.plot.readyAt } };
   await pool.query(
     'UPDATE starter_farm_commands SET crop = NULL, response = $3 WHERE player_uid = $1 AND command_id = $2',

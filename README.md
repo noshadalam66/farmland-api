@@ -247,3 +247,13 @@ first release boundary, economy, art direction, and acceptance matrix.
 
 The [staging guide](deploy/README.md) runs the API and terrain worker
 from one image against the same database and terrain directory.
+
+### Starter parcel onboarding
+
+Apply migration 000020 before enabling the starter parcel flow. New accounts
+see a 5-credit starter voucher reserved for buying the first plot. The
+`buy_starter_parcel` command consumes the voucher through the ownership
+transition and leaves the coin wallet unchanged. The normal command receipt
+makes retries safe. Existing farms and historical receipts retain ownership.
+Release the updated client alongside the API so new accounts can use the
+purchase control.

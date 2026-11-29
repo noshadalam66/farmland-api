@@ -27,7 +27,7 @@ export type FarmCommand = {
   | { action: 'plant'; species?: never; animalId?: never; crop?: Crop; plotId?: PlotId }
   | { action: 'harvest'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
-  | { action: 'buy_parcel'; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: 'buy_parcel' | 'buy_starter_parcel'; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_animal'; crop?: never; plotId?: never; species: AnimalSpecies; animalId?: never }
   | { action: 'feed_animal' | 'collect_animal'; crop?: never; plotId?: never; species?: never; animalId: string }
   | { action: 'start_breeding'; crop?: never; plotId?: never; species?: never; animalId: string; partnerId: string }
@@ -37,6 +37,7 @@ export type FarmCommand = {
 );
 
 type FarmRow = PlotRow & {
+  starter_parcel_owned: boolean;
   revision: number;
   wheat: number;
   corn: number;
@@ -62,6 +63,7 @@ export type FarmState = {
   market: { sellPrices: Record<Crop, number> };
   cropGrowthMilliseconds: Record<Crop, number>;
   plot: PlotState;
+  starterParcel: { owned: boolean; price: number; voucherBalance: number };
   expansion: { owned: boolean; price: number; plot: PlotState };
   livestock: { animals: Animal[]; prices: Record<AnimalSpecies, number>; capacity: number; breeding: Breeding | null; productPrices: typeof animalProductPrices };
   mill: ReturnType<typeof millState>;
@@ -77,14 +79,20 @@ type CommandResult =
   | { ok: true; state: FarmState }
   | { ok: false; code: 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'plot_empty' | 'crop_not_ready' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
 
+const starterParcelPrice = 5;
 const expansionPrice = 7;
+
+function starterParcelState(owned: boolean) {
+  return { owned, price: starterParcelPrice, voucherBalance: owned ? 0 : starterParcelPrice };
+}
 const sellPrices: Record<Crop, number> = { wheat: 3, corn: 5, rice: 7 };
 const growthMilliseconds: Record<Crop, number> = { wheat: 60_000, corn: 90_000, rice: 120_000 };
 
-type SavedFarmState = Omit<FarmState, 'cropGrowthMilliseconds' | 'inventory' | 'plot' | 'wallet' | 'market' | 'expansion' | 'livestock' | 'mill' | 'bakery' | 'town' | 'townOrders'> & {
+type SavedFarmState = Omit<FarmState, 'cropGrowthMilliseconds' | 'inventory' | 'starterParcel' | 'plot' | 'wallet' | 'market' | 'expansion' | 'livestock' | 'mill' | 'bakery' | 'town' | 'townOrders'> & {
   inventory: { wheat: number; corn?: number; rice?: number; milk?: number; eggs?: number; flour?: number; bread?: number };
   cropGrowthMilliseconds?: FarmState['cropGrowthMilliseconds'];
   wallet?: FarmState['wallet'];
+  starterParcel?: FarmState['starterParcel'];
   market?: FarmState['market'];
   expansion?: FarmState['expansion'];
   livestock?: Omit<FarmState['livestock'], 'productPrices'> & Pick<Partial<FarmState['livestock']>, 'productPrices'>;
@@ -106,6 +114,7 @@ function readSavedState(state: SavedFarmState): FarmState {
     wallet: state.wallet ?? { coins: 0 },
     market: state.market ?? { sellPrices },
     cropGrowthMilliseconds: state.cropGrowthMilliseconds ?? growthMilliseconds,
+    starterParcel: state.starterParcel ?? starterParcelState(true),
     expansion: state.expansion ?? { owned: false, price: expansionPrice, plot: null },
     livestock: state.livestock ? {
       ...state.livestock,
@@ -132,6 +141,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
     cropGrowthMilliseconds: growthMilliseconds,
     plot: plotState(farm),
     livestock: { animals, prices: animalPrices, capacity: animalCapacity, breeding, productPrices: animalProductPrices },
+    starterParcel: starterParcelState(farm.starter_parcel_owned),
     expansion: { owned: expansion !== undefined, price: expansionPrice, plot: plotState(expansion) },
     mill: millState(mill),
     bakery: bakeryState(bakery, mill !== null, farm.bakery_storage_upgraded),
@@ -148,6 +158,7 @@ export class FarmStore {
     const { rows: [farm] } = await this.pool.query<FarmRow & { server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
       expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
       `SELECT COALESCE(farm.revision, 0) AS revision, COALESCE(farm.wheat, 0) AS wheat,
+              COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.corn, 0) AS corn, COALESCE(farm.rice, 0) AS rice,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
               COALESCE(farm.flour, 0) AS flour, COALESCE(farm.bread, 0) AS bread,
@@ -187,7 +198,7 @@ export class FarmStore {
   }
 
   private async executeLocked(client: PoolClient, playerUid: string, command: FarmCommand): Promise<CommandResult> {
-    await client.query('INSERT INTO starter_farms (player_uid) VALUES ($1) ON CONFLICT DO NOTHING', [playerUid]);
+    await client.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned) VALUES ($1, false) ON CONFLICT DO NOTHING', [playerUid]);
     const { rows: [farm] } = await client.query<FarmRow>(
       'SELECT * FROM starter_farms WHERE player_uid = $1 FOR UPDATE',
       [playerUid],
@@ -240,6 +251,10 @@ export class FarmStore {
       return { ok: true, state: readSavedState(previous.response) };
     }
     if (farm.revision !== command.expectedRevision) return { ok: false, code: 'stale_revision', state };
+    if (command.action === 'buy_starter_parcel' && farm.starter_parcel_owned)
+      return { ok: false, code: 'parcel_already_owned', state };
+    if (!farm.starter_parcel_owned && (isPlotCommand || command.action === 'buy_parcel'))
+      return { ok: false, code: 'parcel_not_owned', state };
     const plot = plotId === 'expansion' ? expansion : farm;
     if (isPlotCommand && !plot) return { ok: false, code: 'parcel_not_owned', state };
     if (command.action === 'plant' && plot?.ready_at) return { ok: false, code: 'plot_occupied', state };
@@ -305,6 +320,14 @@ export class FarmStore {
         reason = 'crop_sale';
         updated = await this.sellCrop(client, playerUid, command.crop, coinDelta);
         break;
+      case 'buy_starter_parcel': {
+        const { rows: [claimed] } = await client.query<FarmRow>(
+          'UPDATE starter_farms SET starter_parcel_owned = true, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
+          [playerUid],
+        );
+        updated = claimed;
+        break;
+      }
       case 'buy_parcel': {
         coinDelta = -expansionPrice;
         reason = 'parcel_purchase';
