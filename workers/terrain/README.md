@@ -192,3 +192,12 @@ Omit the width for an existing 1, 4, or 9 km² preset.
 Deploy the client with the API and worker before using custom widths.
 Older clients can still read presets, while custom manifests need the
 updated mesh loader.
+
+### Starter farm site
+
+With a water mask, the exporter finds the nearest eligible four-cell
+square to the selected center. The entire footprint must be dry and its
+sampled slope and relief must stay within the 12% grade limit. The preview
+and manifest carry the same projected site and its highest sampled
+elevation. If no site can be verified, the terrain can still be generated
+and inspected. Existing terrain packages remain valid without a site.

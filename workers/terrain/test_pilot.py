@@ -55,6 +55,24 @@ class PilotTerrainTest(unittest.TestCase):
                             if y > 0:
                                 np.testing.assert_array_equal(layer[0, :], tiles[x, y - 1][layer_index][-1, :])
 
+                    site = manifest["starterSite"]
+                    self.assertIsNotNone(site)
+                    half_width = (side_meters or axis * 1000) / 2
+                    site_column = round((half_width + site["eastMeters"]) / expected_spacing)
+                    site_row = round((half_width - site["northMeters"]) / expected_spacing)
+                    footprint_heights = []
+                    for row in range(site_row - 2, site_row + 3):
+                        for column in range(site_column - 2, site_column + 3):
+                            tile_x = min(column // 32, axis - 1)
+                            tile_y = min(row // 32, axis - 1)
+                            local_row, local_col = row - tile_y * 32, column - tile_x * 32
+                            heights, water = tiles[tile_x, tile_y]
+                            self.assertEqual(water[local_row, local_col], 0)
+                            footprint_heights.append(heights[local_row, local_col])
+                    self.assertEqual(site["elevationMeters"], max(footprint_heights))
+                    self.assertLessEqual(max(footprint_heights) - min(footprint_heights),
+                                         0.12 * site["footprintMeters"])
+
                     if axis == 3:
                         masks = np.concatenate([water.ravel() for _, water in tiles.values()])
                         self.assertEqual(set(masks), {0, 1})

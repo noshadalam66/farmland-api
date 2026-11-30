@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from osgeo import gdal, ogr, osr
 
-from export import export, terrain_overview
+from export import export, find_starter_site, terrain_overview
 
 gdal.UseExceptions()
 
@@ -24,6 +24,19 @@ class TerrainExportTest(unittest.TestCase):
         self.assertIsNone(terrain_overview(heights, 10, None)["waterPercent"])
         self.assertIsNone(terrain_overview(heights, 10, np.ones_like(water))["steepLandPercent"])
         self.assertEqual(terrain_overview(np.zeros_like(heights), 10, None)["steepLandPercent"], 0)
+
+    def test_starter_site_avoids_water_and_steep_terrain(self):
+        flat = np.full((11, 11), 12, dtype=np.float32)
+        dry = np.zeros_like(flat, dtype=np.uint8)
+        self.assertEqual(find_starter_site(flat, 10, dry), {
+            "eastMeters": 0.0, "northMeters": 0.0, "elevationMeters": 12.0, "footprintMeters": 40,
+        })
+        dry[:, :6] = 1
+        self.assertEqual(find_starter_site(flat, 10, dry)["eastMeters"], 30)
+        steep = flat + np.arange(11) * 5
+        self.assertIsNone(find_starter_site(steep, 10, dry))
+        self.assertIsNone(find_starter_site(flat, 10, np.ones_like(dry)))
+        self.assertIsNone(find_starter_site(flat, 10, None))
 
     def test_chunks_share_edges_and_reject_missing_coverage(self):
         with TemporaryDirectory() as temp_dir:
