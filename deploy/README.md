@@ -146,3 +146,20 @@ New manifests report road distance from each parcel center up to 1 km
 where a road layer is configured. Water distance uses the nearest mapped
 water sample inside the world boundary. These measurements are straight-line
 estimates. They do not grant real-world access or affect parcel eligibility.
+
+### ESA WorldCover
+
+Optionally set `landCover.source` to a cropped, single-band ESA WorldCover
+2021 v200 classification raster and `landCover.sourceId` to its versioned
+identifier. Set `geography.landCover` to the provider attribution, license,
+and nominal resolution of 10 m. For example, use attribution
+`ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)`
+and license `CC BY 4.0`. Use the [WorldCover download and license information](https://esa-worldcover.org/en/data-access)
+to prepare the input. Both California pilot regions are within the
+`N36W123` source tile.
+
+The exporter samples the input on the terrain grid using nearest-neighbor
+resampling. Unknown and missing codes lower coverage without being counted
+as land. The class percentages describe shares of grid samples. Coverage
+describes how many samples were classified. Terrain eligibility continues
+to use elevation and the separate surface-water layer.
