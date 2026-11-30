@@ -33,3 +33,20 @@ same Firebase project. The configured web origin must match the site that
 serves the Unity WebGL build. Confirm readiness at the public staging
 origin before testing. Keep the database and terrain worker off the
 public network.
+
+## Terrain region catalog
+
+For multiple datasets, copy `terrain-regions.example.json` into the host
+dataset directory as `terrain-regions.json` and set
+`TERRAIN_REGION_CATALOG=/datasets/terrain-regions.json` in the staging env file.
+The API and worker read the same catalog from their shared read-only mount.
+Relative dataset paths are resolved from the catalog directory. The example
+references the existing San Francisco pilot data, which must be mounted
+separately. Leave the catalog variable unset to use the single-source settings.
+
+Each region declares the coordinates of eligible boundary centers and the
+elevation and optional water datasets. When bounds overlap, the first
+matching region wins. South, north, and west edges are included, and the
+east edge is excluded. The selected elevation dataset must cover the full
+requested square. Restart the API and worker together after publishing catalog
+changes and allow queued terrain jobs to finish before changing their coverage.

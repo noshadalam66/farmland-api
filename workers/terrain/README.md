@@ -167,8 +167,9 @@ terrain summaries at sampling resolution. Existing manifests remain valid.
 
 ### Preview an area before generation
 
-When the API has the same read-only dataset mounts and `TERRAIN_SOURCE`
-settings as the worker, authenticated clients can POST to
+When the API and worker share the same read-only dataset mounts and
+[terrain source configuration](../../deploy/README.md#terrain-region-catalog),
+authenticated clients can POST to
 `/v1/world/preview` with latitude, longitude, and areaKm2. The response
 includes elevation, grade, and water coverage at the generation grid
 resolution. No world record or terrain files are created. Uncovered areas

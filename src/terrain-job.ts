@@ -4,6 +4,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Pool } from 'pg';
+import { selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 
 type TerrainLease = {
   worldId: string;
@@ -14,14 +15,7 @@ type TerrainLease = {
   sideMeters: number | null;
 };
 
-export type TerrainJobConfig = {
-  root: string;
-  source: string;
-  sourceId: string;
-  python: string;
-  exporter: string;
-  water?: { source: string; sourceId: string };
-};
+export type TerrainJobConfig = TerrainSourceConfig & { root: string };
 
 const run = promisify(execFile);
 
@@ -49,19 +43,22 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
 
   const parent = join(config.root, job.worldId);
   const output = join(parent, job.leaseId);
-  let failureCode: string | null = null;
-  try {
-    await mkdir(parent, { recursive: true });
-    await run(config.python, [
-      config.exporter, config.source, output, '--source-id', config.sourceId,
-      '--latitude', String(job.latitude), '--longitude', String(job.longitude),
-      '--area-km2', String(job.areaKm2),
-      ...(job.sideMeters === null ? [] : ['--side-meters', String(job.sideMeters)]),
-      ...(config.water ? ['--water-source', config.water.source, '--water-source-id', config.water.sourceId] : []),
-    ], { timeout: 120_000, killSignal: 'SIGKILL' });
-  } catch (error) {
-    const exitCode = (error as { code?: number | string }).code;
-    failureCode = exitCode === 3 ? 'terrain_outside_coverage' : 'terrain_export_failed';
+  const source = selectTerrainSource(config, job.latitude, job.longitude);
+  let failureCode: string | null = source ? null : 'terrain_outside_coverage';
+  if (source) {
+    try {
+      await mkdir(parent, { recursive: true });
+      await run(config.python, [
+        config.exporter, source.source, output, '--source-id', source.sourceId,
+        '--latitude', String(job.latitude), '--longitude', String(job.longitude),
+        '--area-km2', String(job.areaKm2),
+        ...(job.sideMeters === null ? [] : ['--side-meters', String(job.sideMeters)]),
+        ...(source.water ? ['--water-source', source.water.source, '--water-source-id', source.water.sourceId] : []),
+      ], { timeout: 120_000, killSignal: 'SIGKILL' });
+    } catch (error) {
+      const exitCode = (error as { code?: number | string }).code;
+      failureCode = exitCode === 3 ? 'terrain_outside_coverage' : 'terrain_export_failed';
+    }
   }
 
   const status = failureCode ? 'failed' : 'ready';

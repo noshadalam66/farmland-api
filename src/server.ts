@@ -3,12 +3,11 @@ import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { FarmStore } from './farm.js';
 import { LeaderboardStore } from './leaderboard.js';
 import { ProfileStore } from './profile.js';
+import { readTerrainSourceConfig } from './terrain-sources.js';
 import { createTerrainPreview } from './terrain-preview.js';
 import { WorldStore } from './world.js';
 
@@ -17,19 +16,8 @@ if (Boolean(DATABASE_URL) !== Boolean(FIREBASE_PROJECT_ID)) {
   throw new Error('Set DATABASE_URL and FIREBASE_PROJECT_ID together to enable the farm API.');
 }
 
-const { TERRAIN_SOURCE, TERRAIN_SOURCE_ID, TERRAIN_WATER_SOURCE, TERRAIN_WATER_SOURCE_ID, TERRAIN_PYTHON } = process.env;
-if (Boolean(TERRAIN_SOURCE) !== Boolean(TERRAIN_SOURCE_ID) ||
-    Boolean(TERRAIN_WATER_SOURCE) !== Boolean(TERRAIN_WATER_SOURCE_ID)) {
-  throw new Error('Set terrain source paths and identifiers in pairs.');
-}
-const terrainPreview = TERRAIN_SOURCE && TERRAIN_SOURCE_ID ? createTerrainPreview({
-  source: resolve(TERRAIN_SOURCE), sourceId: TERRAIN_SOURCE_ID,
-  python: TERRAIN_PYTHON ?? 'python3',
-  exporter: fileURLToPath(new URL('../workers/terrain/export.py', import.meta.url)),
-  water: TERRAIN_WATER_SOURCE && TERRAIN_WATER_SOURCE_ID
-    ? { source: resolve(TERRAIN_WATER_SOURCE), sourceId: TERRAIN_WATER_SOURCE_ID }
-    : undefined,
-}) : undefined;
+const sources = await readTerrainSourceConfig(process.env);
+const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
 const services = pool && FIREBASE_PROJECT_ID ? {
