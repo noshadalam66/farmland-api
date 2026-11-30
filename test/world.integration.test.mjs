@@ -326,6 +326,13 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.deepEqual(manifest.overview, previewed.json().overview);
   assert.deepEqual(previewed.json().geography, { ...expectedRegion.geography, regionId: expectedRegion.id });
   assert.deepEqual(manifest.geography, previewed.json().geography);
+  const grid = previewed.json().previewGrid;
+  assert.equal(grid.axis, 9);
+  assert.equal(grid.heightsMeters.length, 81);
+  assert.equal(grid.water.length, 81);
+  assert.ok(grid.heightsMeters.every(Number.isFinite));
+  assert.ok(grid.water.every((sample) => sample === 0 || sample === 1));
+
   assert.ok(manifest.starterSite);
   assert.deepEqual(manifest.starterSite, previewed.json().starterSite);
   assert.equal(manifest.sourceId, expectedRegion.sourceId);

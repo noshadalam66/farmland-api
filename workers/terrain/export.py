@@ -125,8 +125,15 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     overview = terrain_overview(heights, spacing, water)
     starter_site = find_starter_site(heights, spacing, water)
     if output is None:
+        preview_cells = 8
+        step = (heights.shape[0] - 1) // preview_cells
+        preview_grid = {
+            "axis": preview_cells + 1,
+            "heightsMeters": np.round(heights[::step, ::step].astype(np.float64), 2).ravel().tolist(),
+            "water": water[::step, ::step].ravel().tolist() if water is not None else None,
+        }
         return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
-                "starterSite": starter_site, **({"geography": geography} if geography is not None else {})}
+                "starterSite": starter_site, "previewGrid": preview_grid, **({"geography": geography} if geography is not None else {})}
 
     chunks = []
     output.mkdir()
