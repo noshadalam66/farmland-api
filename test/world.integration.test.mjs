@@ -108,6 +108,36 @@ test('world selection is private, bounded, and safe to retry', async (t) => {
   assert.equal(recovered.status, 'queued');
   assert.equal(recovered.failureCode, null);
   assert.equal((await request('same-account', selection)).statusCode, 409);
+
+  const cancel = (token, requestId) => app.inject({
+    method: 'POST', url: '/v1/world/cancel',
+    headers: { authorization: `Bearer ${token}` },
+    payload: { requestId },
+  });
+  assert.equal((await cancel('other-account', replacement.requestId)).statusCode, 404);
+  assert.equal((await cancel('same-account', selection.requestId)).statusCode, 409);
+  const { rows: [lease] } = await pool.query(
+    `UPDATE world_requests SET status = 'generating', lease_id = gen_random_uuid(),
+       lease_expires_at = statement_timestamp() + interval '5 minutes'
+     WHERE player_uid = $1 RETURNING lease_id`, [playerUid],
+  );
+  const cancelled = await Promise.all([
+    cancel('same-account', replacement.requestId),
+    cancel('same-account', replacement.requestId),
+  ]);
+  for (const response of cancelled) {
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().failureCode, 'terrain_cancelled');
+  }
+  assert.deepEqual(cancelled[0].json(), cancelled[1].json());
+  assert.equal((await pool.query('SELECT 1 FROM world_requests WHERE lease_id = $1', [lease.lease_id])).rowCount, 0);
+  const fresh = await request('same-account', {
+    ...selection, requestId: randomUUID(), replaceFailedRequestId: replacement.requestId,
+  });
+  assert.equal(fresh.statusCode, 201);
+  assert.equal(fresh.json().worldId, world.worldId);
+  assert.equal((await cancel('same-account', replacement.requestId)).statusCode, 409);
+
 });
 
 test('the terrain worker recovers an expired lease and serves the completed artifact to its owner', async (t) => {
@@ -186,14 +216,20 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
+  const geography = {
+    label: 'San Francisco pilot',
+    elevation: { attribution: 'USGS 3DEP', license: 'U.S. public domain', resolutionMeters: 10 },
+    water: { attribution: 'Census TIGER/Line', license: 'U.S. public domain' },
+  };
   const west = {
     id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
-    source: realSource, sourceId: 'USGS-3DEP',
+    source: realSource, sourceId: 'USGS-3DEP', geography,
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
   const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
     ? {
         id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
+        geography: { ...geography, label: 'Lake Natoma pilot' },
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
         sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
         water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },
@@ -207,7 +243,7 @@ test('a selected world serves real terrain to a second session of the same accou
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
   const app = createApp({
-    store: new FarmStore(pool),
+    store: new FarmStore(pool, root),
     worldStore: new WorldStore(pool),
     terrainRoot: root,
     terrainPreview: createTerrainPreview(config),
@@ -217,6 +253,7 @@ test('a selected world serves real terrain to a second session of the same accou
     try {
       await app.close();
       await pool.query('DELETE FROM world_requests WHERE player_uid = $1', [uid]);
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
     } finally {
       await pool.end();
       await rm(root, { recursive: true, force: true });
@@ -278,10 +315,25 @@ test('a selected world serves real terrain to a second session of the same accou
   const manifest = response.json();
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
+  for (const tile of manifest.chunks) {
+    assert.ok(tile.overview.minElevationMeters >= manifest.overview.minElevationMeters);
+    assert.ok(tile.overview.maxElevationMeters <= manifest.overview.maxElevationMeters);
+    assert.ok(tile.overview.waterPercent >= 0 && tile.overview.waterPercent <= 100);
+  }
+  assert.ok(new Set(manifest.chunks.map((tile) => tile.overview.waterPercent)).size > 1);
   assert.equal(manifest.sideMeters, 2500);
   assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
   assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });
   assert.deepEqual(manifest.overview, previewed.json().overview);
+  assert.deepEqual(previewed.json().geography, { ...expectedRegion.geography, regionId: expectedRegion.id });
+  assert.deepEqual(manifest.geography, previewed.json().geography);
+  const grid = previewed.json().previewGrid;
+  assert.equal(grid.axis, 9);
+  assert.equal(grid.heightsMeters.length, 81);
+  assert.equal(grid.water.length, 81);
+  assert.ok(grid.heightsMeters.every(Number.isFinite));
+  assert.ok(grid.water.every((sample) => sample === 0 || sample === 1));
+
   assert.ok(manifest.starterSite);
   assert.deepEqual(manifest.starterSite, previewed.json().starterSite);
   assert.equal(manifest.sourceId, expectedRegion.sourceId);
@@ -307,4 +359,32 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.ok(heights.size > 1);
   assert.deepEqual(waterValues, new Set([0, 1]));
   assert.equal((await terrain('manifest.json', 'other-account')).statusCode, 404);
+
+  assert.equal((await get('/v1/world/parcels', 'other-account')).statusCode, 404);
+  const land = (await get('/v1/world/parcels')).json();
+  assert.equal(land.parcels.length, 16);
+  assert.equal(new Set(land.parcels.map((parcel) => parcel.code)).size, 16);
+  const available = land.parcels.find((parcel) => parcel.eligible);
+  assert.ok(available, 'Pilot world should have a dry expansion parcel.');
+  const command = (revision, action, parcelCode) =>
+    ({ expectedRevision: revision, commandId: randomUUID(), action, ...(parcelCode ? { parcelCode } : {}) });
+  const submit = (payload, token = 'first-session') => app.inject({
+    method: 'POST', url: '/v1/farm/commands', payload, headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal((await submit(command(0, 'buy_world_parcel', available.code))).json().code, 'world_parcel_unavailable');
+  assert.equal((await submit(command(0, 'buy_starter_parcel'))).statusCode, 200);
+  await pool.query('UPDATE starter_farms SET coins = 20 WHERE player_uid = $1', [uid]);
+  const expansion = (await submit(command(1, 'buy_parcel'))).json();
+  const blocked = land.parcels.find((parcel) => !parcel.eligible);
+  assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', blocked.code))).json().code,
+    'world_parcel_unavailable');
+  const purchase = command(expansion.revision, 'buy_world_parcel', available.code);
+  const attempts = await Promise.all([submit(purchase), submit(purchase, 'second-session')]);
+  assert.ok(attempts.every((reply) => reply.statusCode === 200));
+  assert.deepEqual(attempts[0].json(), attempts[1].json());
+  assert.equal(attempts[0].json().wallet.coins, expansion.wallet.coins - available.price);
+  assert.equal((await submit({ ...purchase, parcelCode: blocked.code })).json().code, 'command_id_reused');
+  const owned = (await get('/v1/world/parcels', 'second-session')).json();
+  assert.equal(owned.parcels.find((parcel) => parcel.code === available.code).owned, true);
+
 });

@@ -1,3 +1,4 @@
+import { loadWorldParcels } from './world-parcels.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -52,6 +53,10 @@ export class WorldStore {
     return rows[0];
   }
 
+  async loadParcels(playerUid: string, terrainRoot: string) {
+    return loadWorldParcels(this.pool, terrainRoot, playerUid);
+  }
+
   async loadArtifact(playerUid: string) {
     const { rows: [artifact] } = await this.pool.query<{
       worldId: string; artifactId: string; areaKm2: number;
@@ -61,6 +66,17 @@ export class WorldStore {
       [playerUid],
     );
     return artifact;
+  }
+
+  async cancel(playerUid: string, requestId: string) {
+    const { rows: [world] } = await this.pool.query<WorldRequest>(
+      `UPDATE world_requests
+       SET status = 'failed', failure_code = 'terrain_cancelled', lease_id = NULL, lease_expires_at = NULL
+       WHERE player_uid = $1 AND request_id = $2 AND status IN ('queued', 'generating')
+       RETURNING ${worldColumns}`,
+      [playerUid, requestId],
+    );
+    return world ?? await this.load(playerUid);
   }
 
   async replaceFailed(playerUid: string, selection: WorldSelection, failedRequestId: string) {
@@ -113,6 +129,11 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
   });
 
   if (terrainRoot) {
+    api.get('/world/parcels', async (request, reply) => {
+      const land = await store.loadParcels(request.playerUid, terrainRoot);
+      return land ?? reply.code(404).send({ code: 'world_parcels_unavailable' });
+    });
+
     api.get<{ Params: { filename: string } }>('/world/terrain/:filename', async (request, reply) => {
       const artifact = await store.loadArtifact(request.playerUid);
       const { filename } = request.params;
@@ -136,6 +157,19 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       }
     });
   }
+
+  api.post<{ Body: { requestId: string } }>('/world/cancel', {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['requestId'],
+      properties: { requestId: selectionSchema.properties.requestId },
+    } },
+  }, async (request, reply) => {
+    const world = await store.cancel(request.playerUid, request.body.requestId);
+    if (!world) return reply.code(404).send({ code: 'world_not_found' });
+    if (world.requestId === request.body.requestId.toLowerCase() && world.failureCode === 'terrain_cancelled')
+      return world;
+    return reply.code(409).send({ code: 'world_cannot_cancel', world });
+  });
 
   api.post<{ Body: WorldSubmission }>('/world', {
     schema: { body: selectionSchema },

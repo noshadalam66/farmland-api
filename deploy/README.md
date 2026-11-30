@@ -2,7 +2,7 @@
 
 Use a staging PostgreSQL instance reachable from the Docker host and a
 matching Firebase project with Email/Password authentication enabled.
-Apply the database repository's migrations through 000026 before starting
+Apply the database repository's migrations through 000027 before starting
 the services. Use the Firebase project's public web API key in client builds
 and a dedicated staging service identity for the API.
 
@@ -92,3 +92,40 @@ The versioned [Terraform foundation](terraform/README.md) is included with
 the API for review. It provides staging, load-test, and production
 configuration. Cloud application and the installed-client acceptance
 remain separate deployment steps.
+
+### Geographic attribution in terrain packages
+
+A terrain region may declare a `geography` object with a label and metadata
+for its elevation and water inputs. Each declared layer lists attribution
+and license text. `resolutionMeters` is optional and describes the nominal
+source resolution, which differs from the game mesh's sample spacing.
+The preview API and the generated world manifest expose the same configured
+metadata. Older catalogs and saved manifests continue to load.
+
+### Cancel an unfinished terrain request
+
+Send an authenticated `POST /v1/world/cancel` with the current `requestId`.
+Queued and generating requests can be cancelled and retried safely.
+Cancellation clears the worker lease. A worker already exporting discards
+its result when it can no longer publish against that lease. The same
+request can be cancelled again safely. A ready world or a newer request
+returns a conflict. Use a new request ID and `replaceFailedRequestId` to
+choose an area after cancellation.
+
+New terrain manifests also include elevation range, steep-land percentage,
+and water coverage by tile. These are sampled terrain statistics. Older
+manifests continue to use their world-wide elevation range for rendering.
+
+### World land parcels
+
+Apply migration 000027 first. The exporter lays out sixteen equal
+parcels inside the selected boundary. Each is assessed for sampled
+surface water and steep terrain. Purchases require a verified starter
+site, an owned farm expansion, and an eligible parcel outside the
+starter footprint. The server currently charges 10 coins per purchase.
+
+The authenticated `GET /v1/world/parcels` returns parcel boundaries,
+terrain estimates, and ownership. Submit a `buy_world_parcel` command
+with the parcel code, revision, and command ID through the usual farm
+command endpoint. Ownership and the wallet debit commit together.
+Existing saved worlds without a parcel grid remain playable.

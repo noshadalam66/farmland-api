@@ -2,10 +2,19 @@ import { access, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+type DatasetDetails = { attribution: string; license: string; resolutionMeters?: number };
+type TerrainGeography = {
+  regionId: string;
+  label: string;
+  elevation: DatasetDetails;
+  water?: DatasetDetails;
+};
+
 export type TerrainSource = {
   source: string;
   sourceId: string;
   water?: { source: string; sourceId: string };
+  geography?: TerrainGeography;
 };
 type Bounds = { south: number; west: number; north: number; east: number };
 export type TerrainRegion = TerrainSource & { id: string; bounds: Bounds };
@@ -35,6 +44,23 @@ function coordinate(value: unknown, limit: number, label: string): number {
   return value;
 }
 
+function datasetDetails(value: unknown): DatasetDetails {
+  if (!isObject(value)) throw new Error('Invalid terrain dataset metadata.');
+  const resolutionMeters = value.resolutionMeters;
+  if (resolutionMeters !== undefined &&
+      (typeof resolutionMeters !== 'number' || !Number.isFinite(resolutionMeters) || resolutionMeters <= 0))
+    throw new Error('Terrain resolution must be a positive number.');
+  return {
+    attribution: text(value.attribution, 'attribution'),
+    license: text(value.license, 'license'),
+    resolutionMeters,
+  };
+}
+
+export function geographyArguments(source: TerrainSource): string[] {
+  return source.geography ? ['--geography-json', JSON.stringify(source.geography)] : [];
+}
+
 async function parseRegion(value: unknown, folder: string): Promise<TerrainRegion> {
   if (!isObject(value) || !isObject(value.bounds)) throw new Error('A terrain region needs a bounds object.');
   const bounds = {
@@ -55,7 +81,20 @@ async function parseRegion(value: unknown, folder: string): Promise<TerrainRegio
   const source = resolve(folder, text(value.source, 'source'));
   await access(source);
   if (water) await access(water.source);
-  return { id: text(value.id, 'id'), bounds, source, sourceId: text(value.sourceId, 'sourceId'), water };
+  const id = text(value.id, 'id');
+  const metadata = value.geography;
+  let geography: TerrainGeography | undefined;
+  if (metadata !== undefined) {
+    if (!isObject(metadata) || metadata.water !== undefined && !water)
+      throw new Error('Terrain geography metadata must describe configured datasets.');
+    geography = {
+      regionId: id,
+      label: text(metadata.label, 'label'),
+      elevation: datasetDetails(metadata.elevation),
+      water: metadata.water === undefined ? undefined : datasetDetails(metadata.water),
+    };
+  }
+  return { id, bounds, source, sourceId: text(value.sourceId, 'sourceId'), water, geography };
 }
 
 export async function readTerrainSourceConfig(env: NodeJS.ProcessEnv): Promise<TerrainSourceConfig | undefined> {

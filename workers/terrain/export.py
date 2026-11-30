@@ -85,7 +85,33 @@ def find_starter_site(heights, spacing, water):
     }
 
 
-def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None):
+def parcel_grid(heights, spacing, water, starter_site):
+    parcels = []
+    cells = heights.shape[0] - 1
+    width = cells // 4
+    extent = cells * spacing
+    for y in range(4):
+        for x in range(4):
+            row, col = y * width, x * width
+            window = np.s_[row:row + width + 1, col:col + width + 1]
+            overview = terrain_overview(heights[window], spacing, water[window] if water is not None else None)
+            west = col * spacing - extent / 2
+            north = extent / 2 - row * spacing
+            side = width * spacing
+            reserved = False
+            if starter_site is not None:
+                east_offset = abs(west + side / 2 - starter_site["eastMeters"])
+                north_offset = abs(north - side / 2 - starter_site["northMeters"])
+                radius = (side + starter_site["footprintMeters"]) / 2
+                reserved = east_offset <= radius and north_offset <= radius
+            eligible = (not reserved and starter_site is not None and overview["waterPercent"] == 0
+                        and overview["steepLandPercent"] is not None and overview["steepLandPercent"] <= 20)
+            parcels.append({"code": f"{x}-{y}", "westMeters": west, "northMeters": north,
+                            "sideMeters": side, "reserved": reserved, "eligible": eligible, "overview": overview})
+    return parcels
+
+
+def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
     if not source_id.strip():
@@ -125,8 +151,15 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     overview = terrain_overview(heights, spacing, water)
     starter_site = find_starter_site(heights, spacing, water)
     if output is None:
+        preview_cells = 8
+        step = (heights.shape[0] - 1) // preview_cells
+        preview_grid = {
+            "axis": preview_cells + 1,
+            "heightsMeters": np.round(heights[::step, ::step].astype(np.float64), 2).ravel().tolist(),
+            "water": water[::step, ::step].ravel().tolist() if water is not None else None,
+        }
         return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
-                "starterSite": starter_site}
+                "starterSite": starter_site, "previewGrid": preview_grid, **({"geography": geography} if geography is not None else {})}
 
     chunks = []
     output.mkdir()
@@ -139,11 +172,13 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                 window = np.s_[row:row + CELLS_PER_CHUNK + 1, col:col + CELLS_PER_CHUNK + 1]
                 height_bytes = heights[window].astype("<f4").tobytes()
                 (output / filename).write_bytes(height_bytes)
+                tile_water = water[window] if water is not None else None
                 chunk = {"x": west_to_east, "y": north_to_south, "file": filename,
-                         "sha256": sha256(height_bytes).hexdigest()}
-                if water is not None:
+                         "sha256": sha256(height_bytes).hexdigest(),
+                         "overview": terrain_overview(heights[window], spacing, tile_water)}
+                if tile_water is not None:
                     water_filename = f"water-{west_to_east}-{north_to_south}.u8"
-                    water_bytes = water[window].tobytes()
+                    water_bytes = tile_water.tobytes()
                     (output / water_filename).write_bytes(water_bytes)
                     chunk["waterFile"] = water_filename
                     chunk["waterSha256"] = sha256(water_bytes).hexdigest()
@@ -160,9 +195,12 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "sampleSpacingMeters": spacing,
             "encoding": "float32-le",
             "chunks": chunks,
+            "parcels": parcel_grid(heights, spacing, water, starter_site),
             "overview": overview,
             "starterSite": starter_site,
         }
+        if geography is not None:
+            manifest["geography"] = geography
         if side_meters is not None:
             manifest["sideMeters"] = side_meters
         if water is not None:
@@ -187,13 +225,14 @@ def main():
     parser.add_argument("--side-meters", type=int)
     parser.add_argument("--water-source", type=Path)
     parser.add_argument("--water-source-id")
+    parser.add_argument("--geography-json", type=json.loads)
     args = parser.parse_args()
     if args.preview == (args.output is not None):
         parser.error("Supply either an output directory or --preview.")
     try:
         result = export(
             args.source, args.source_id, args.latitude, args.longitude, args.area_km2,
-            args.output, args.water_source, args.water_source_id, args.side_meters,
+            args.output, args.water_source, args.water_source_id, args.side_meters, args.geography_json,
         )
         if args.preview:
             print(json.dumps(result))
