@@ -85,3 +85,10 @@ the API stopped and repeat with a new target. Assign the restored terrain
 to the service user before starting the stack against the restored targets.
 Run the same acceptance script against the restored stack and compare it
 with the source playthrough.
+
+### Google Cloud deployment
+
+The versioned [Terraform foundation](terraform/README.md) is included with
+the API for review. It provides staging, load-test, and production
+configuration. Cloud application and the installed-client acceptance
+remain separate deployment steps.
