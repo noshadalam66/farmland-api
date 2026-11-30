@@ -480,4 +480,27 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   const lateWater = await submit('android', { ...water, commandId: randomUUID(),
     expectedRevision: fedOffspring.revision, animalId: chick.animalId });
   assert.equal(lateWater.json().code, 'animal_product_ready');
+
+  await pool.query('UPDATE starter_farms SET flour = 3, milk = 3, eggs = 3 WHERE player_uid = $1', [playerUid]);
+  const firstBatch = (await submit('web', { ...bake, commandId: randomUUID(),
+    expectedRevision: fedOffspring.revision })).json();
+  const enqueue = { commandId: randomUUID(), expectedRevision: firstBatch.revision, action: 'queue_baking' };
+  const queued = (await submit('android', enqueue)).json();
+  assert.equal(Date.parse(queued.bakery.queuedReadyAt) - Date.parse(firstBatch.bakery.readyAt), 90_000);
+  assert.equal(queued.inventory.flour, firstBatch.inventory.flour - 1);
+  assert.equal(queued.inventory.milk, firstBatch.inventory.milk - 1);
+  assert.equal(queued.inventory.eggs, firstBatch.inventory.eggs - 1);
+  assert.deepEqual((await submit('web', enqueue)).json(), queued);
+  assert.deepEqual((await load('ios')).json().bakery, queued.bakery);
+  assert.equal((await submit('ios', { ...enqueue, commandId: randomUUID(), expectedRevision: queued.revision })).json().code,
+    'bakery_queue_full');
+  await pool.query("UPDATE farm_bakeries SET ready_at = now() - interval '2 minutes', queued_ready_at = now() - interval '30 seconds' WHERE player_uid = $1", [playerUid]);
+  const ready = (await load('ios')).json();
+  const firstLoaf = (await submit('ios', { ...collectBread, commandId: randomUUID(), expectedRevision: ready.revision })).json();
+  assert.equal(firstLoaf.bakery.readyAt, ready.bakery.queuedReadyAt);
+  assert.equal(firstLoaf.bakery.queuedReadyAt, null);
+  const secondLoaf = (await submit('web', { ...collectBread, commandId: randomUUID(), expectedRevision: firstLoaf.revision })).json();
+  assert.equal(secondLoaf.inventory.bread, ready.inventory.bread + 2);
+  assert.equal(secondLoaf.bakery.readyAt, null);
+
 });

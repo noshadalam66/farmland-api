@@ -19,12 +19,18 @@ export function fulfilledOrdersExpression(date: 'statement_timestamp' | 'paramet
   ), '[]'::jsonb)`;
 }
 
+function dailyOffer(key: TownOrderKey, now: Date) {
+  const offer = offers[key];
+  const weekend = now.getUTCDay() === 0 || now.getUTCDay() === 6;
+  return { ...offer, reward: weekend ? offer.reward + Math.floor(offer.reward / 5) : offer.reward };
+}
+
 export function orderState(now: Date, residents: number, fulfilled: TownOrderKey[]) {
   return {
     date: utcOrderDate(now),
     offers: townOrderKeys.map((key) => ({
       key,
-      ...offers[key],
+      ...dailyOffer(key, now),
       unlocked: residents >= offers[key].minimumResidents,
       fulfilled: fulfilled.includes(key),
     })),
@@ -36,7 +42,7 @@ export type TownOrderError = 'town_order_expired' | 'town_order_locked' | 'town_
 export function planTownOrder(key: TownOrderKey, date: string, now: Date, residents: number,
   fulfilled: TownOrderKey[], inventory: { wheat: number; flour: number; milk: number; bread: number }) {
   if (date !== utcOrderDate(now)) return 'town_order_expired';
-  const offer = offers[key];
+  const offer = dailyOffer(key, now);
   if (residents < offer.minimumResidents) return 'town_order_locked';
   if (fulfilled.includes(key)) return 'town_order_fulfilled';
   if (inventory[offer.item] < offer.quantity) return 'town_order_stock';

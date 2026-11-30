@@ -110,7 +110,7 @@ function readSavedState(state: SavedFarmState): FarmState {
     ...state,
     inventory: { corn: 0, rice: 0, milk: 0, eggs: 0, flour: 0, bread: 0, ...state.inventory },
     mill: state.mill ?? millState(null),
-    bakery: state.bakery ?? bakeryState(null, state.mill?.owned === true),
+    bakery: state.bakery ? { ...state.bakery, queuedReadyAt: state.bakery.queuedReadyAt ?? null } : bakeryState(null, state.mill?.owned === true),
     town: townState(state.town?.buildings ?? [], new Date(state.serverTime)),
     townOrders: state.townOrders ?? orderState(new Date(state.serverTime), state.town?.residents ?? 0, []),
     wallet: state.wallet ?? { coins: 0 },
@@ -462,6 +462,7 @@ export class FarmStore {
       }
       case 'buy_bakery':
       case 'start_baking':
+      case 'queue_baking':
       case 'collect_bread':
       case 'sell_bread':
       case 'upgrade_bakery_storage': {
@@ -469,9 +470,9 @@ export class FarmStore {
         if (typeof plan === 'string') return { ok: false, code: plan, state };
         if (command.action === 'buy_bakery') {
           await client.query('INSERT INTO farm_bakeries (player_uid) VALUES ($1)', [playerUid]);
-        } else if (command.action === 'start_baking' || command.action === 'collect_bread') {
-          await client.query('UPDATE farm_bakeries SET ready_at = $2 WHERE player_uid = $1',
-            [playerUid, plan.bakery?.readyAt ?? null]);
+        } else if (command.action === 'start_baking' || command.action === 'queue_baking' || command.action === 'collect_bread') {
+          await client.query('UPDATE farm_bakeries SET ready_at = $2, queued_ready_at = $3 WHERE player_uid = $1',
+            [playerUid, plan.bakery?.readyAt ?? null, plan.bakery?.queuedReadyAt ?? null]);
         }
         const { rows: [baked] } = await client.query<FarmRow>(
           `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
