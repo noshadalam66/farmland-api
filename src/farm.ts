@@ -5,7 +5,7 @@ import { animalCapacity, animalProductPrices, animalPrices, animalProduction, an
 import { bakeryExpression, bakeryState, planBakeryAction, type Bakery, type BakeryAction, type BakeryError } from './bakery.js';
 import { millExpression, millState, planMillAction, type Mill, type MillAction, type MillError } from './mill.js';
 
-import { constructBuilding, constructionPrice, townBuildingsExpression, townState,
+import { activateRowhouses, constructBuilding, constructionPrice, townBuildingsExpression, townState,
   type BuildingKind, type TownBuilding, type TownError } from './town.js';
 
 import { fulfilledOrdersExpression, orderState, planTownOrder, utcOrderDate,
@@ -454,7 +454,7 @@ export class FarmStore {
         if (typeof price === 'string') return { ok: false, code: price, state };
         if (farm.coins < price) return { ok: false, code: 'insufficient_coins', state };
         const building = await constructBuilding(client, playerUid, command.building, now);
-        updatedBuildings = [...buildings, building];
+        updatedBuildings = await activateRowhouses(client, playerUid, [...buildings, building], now);
         coinDelta = -price;
         reason = 'town_construction';
         updated = await this.adjustWallet(client, playerUid, coinDelta);

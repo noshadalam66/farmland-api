@@ -30,11 +30,13 @@ const catalog: Record<BuildingKind, BuildingOption> = {
 };
 const residentIntervalSeconds = 60;
 
-export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string };
+export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string; moveInAt?: string | null };
 export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_clinic' | 'town_requires_utilities' | 'town_building_limit';
 
 const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind,
-  'builtAt', to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`;
+  'builtAt', to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) || CASE WHEN kind = 'rowhouse' THEN jsonb_build_object(
+    'moveInAt', to_char(move_in_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    ELSE '{}'::jsonb END`;
 
 export const townBuildingsExpression = `COALESCE((
   SELECT jsonb_agg(${buildingJson} ORDER BY built_at, building_id)
@@ -49,17 +51,24 @@ export function townState(buildings: TownBuilding[], now: Date) {
   let residents = 0;
   let housingCapacity = 0;
   let nextArrival = Infinity;
+  let waitingHousingCapacity = 0;
+  const cohorts = { cottage: 0, rowhouse: 0 };
   const capacities: Record<Service, number> = { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0 };
   for (const building of buildings) {
     const { housing, service, capacity } = catalog[building.kind];
     if (service && capacity) capacities[service] += capacity;
     housingCapacity += housing;
-    if (housing > 0) {
-      const builtAt = Date.parse(building.builtAt);
-      const elapsedSeconds = (now.getTime() - builtAt) / 1000;
+    if (building.kind === 'cottage' || building.kind === 'rowhouse') {
+      if (building.moveInAt === null) {
+        waitingHousingCapacity += housing;
+        continue;
+      }
+      const moveInAt = Date.parse(building.moveInAt ?? building.builtAt);
+      const elapsedSeconds = (now.getTime() - moveInAt) / 1000;
       const occupants = Math.min(housing, Math.max(0, Math.floor(elapsedSeconds / residentIntervalSeconds)));
       residents += occupants;
-      if (occupants < housing) nextArrival = Math.min(nextArrival, builtAt + (occupants + 1) * residentIntervalSeconds * 1000);
+      cohorts[building.kind] += occupants;
+      if (occupants < housing) nextArrival = Math.min(nextArrival, moveInAt + (occupants + 1) * residentIntervalSeconds * 1000);
     }
   }
   const served = {
@@ -75,7 +84,9 @@ export function townState(buildings: TownBuilding[], now: Date) {
     40 + (10 / residents) * (served.water + served.power + served.wastewater +
       served.jobs + served.education + served.health + served.recreation),
   ));
+  const missingMoveInServices = (['jobs', 'education', 'health'] as const).filter((service) => capacities[service] === 0);
   return { buildings, housingCapacity, residents, residentIntervalSeconds, catalog, capacities, served, wellbeing,
+    cohorts, waitingHousingCapacity, missingMoveInServices,
     utilityHousingCapacity: utilityHousingCapacity(capacities),
     nextResidentAt: Number.isFinite(nextArrival) ? new Date(nextArrival).toISOString() : null };
 }
@@ -103,4 +114,19 @@ export async function constructBuilding(client: PoolClient, playerUid: string, k
     [playerUid, kind, now],
   );
   return building;
+}
+
+
+export async function activateRowhouses(client: PoolClient, playerUid: string, buildings: TownBuilding[], now: Date) {
+  const town = townState(buildings, now);
+  if (!town.waitingHousingCapacity || town.missingMoveInServices.length ||
+      town.housingCapacity > town.utilityHousingCapacity) return buildings;
+
+  await client.query(
+    "UPDATE farm_town_buildings SET move_in_at = $2 WHERE player_uid = $1 AND kind = 'rowhouse' AND move_in_at IS NULL",
+    [playerUid, now],
+  );
+  return buildings.map((building) => building.kind === 'rowhouse' && building.moveInAt === null
+    ? { ...building, moveInAt: now.toISOString() }
+    : building);
 }

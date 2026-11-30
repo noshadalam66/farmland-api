@@ -159,6 +159,7 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.equal(next.town.served.wastewater, 6);
   assert.equal(next.town.wellbeing, 97);
 
+  await pool.query("DELETE FROM farm_town_buildings WHERE player_uid = $1 AND kind = 'school'", [uid]);
   const rowhouse = command(next.revision, 'build_town', 'rowhouse');
   const secondTown = await Promise.all([send(rowhouse), send(rowhouse, 'second')]);
   assert.ok(secondTown.every((response) => response.statusCode === 200));
@@ -174,9 +175,23 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.equal((await send(command(next.revision, 'build_town', 'water_tower'))).json().code, 'town_building_limit');
   await build('rowhouse');
   assert.equal(next.town.housingCapacity, 18);
+  assert.equal(next.town.waitingHousingCapacity, 12);
+  assert.deepEqual(next.town.missingMoveInServices, ['education']);
   await pool.query("UPDATE farm_town_buildings SET built_at = now() - interval '24 hours' WHERE player_uid = $1 AND kind = 'rowhouse'", [uid]);
+  const waiting = (await load('second')).json();
+  assert.equal(waiting.town.residents, 6);
+  assert.equal(waiting.town.nextResidentAt, null);
+
+  await build('school');
+  assert.equal(next.town.waitingHousingCapacity, 0);
+  assert.deepEqual(next.town.cohorts, { cottage: 6, rowhouse: 0 });
+  assert.equal(Date.parse(next.town.nextResidentAt) - Date.parse(next.serverTime), 60_000);
+  assert.ok(next.town.buildings.filter((building) => building.kind === 'rowhouse')
+    .every((building) => building.moveInAt === next.serverTime));
+  await pool.query("UPDATE farm_town_buildings SET move_in_at = now() - interval '1 hour' WHERE player_uid = $1 AND kind = 'rowhouse'", [uid]);
   const resumed = (await load('second')).json();
   assert.equal(resumed.town.residents, 18);
+  assert.deepEqual(resumed.town.cohorts, { cottage: 6, rowhouse: 12 });
   assert.equal(resumed.town.nextResidentAt, null);
   assert.equal(resumed.town.served.power, 18);
   assert.equal(resumed.town.served.wastewater, 18);
