@@ -33,7 +33,7 @@ test('the farming loop works across sessions with real crop timers', {
       headers: { authorization: `Bearer ${session}` },
       payload: command,
     });
-    assert.equal(response.statusCode, status, response.body);
+    assert.ok([status].flat().includes(response.statusCode), response.body);
     return response.json();
   }
 
@@ -55,8 +55,15 @@ test('the farming loop works across sessions with real crop timers', {
   const returned = await request('return-session');
   assert.deepEqual(returned.plot, rice.plot);
   assert.ok(Date.parse(returned.serverTime) >= Date.parse(returned.plot.readyAt));
-  const harvested = await submit('return-session', returned, 'harvest');
-  assert.equal(harvested.inventory.rice, 1);
+  const harvests = [command(returned, 'harvest'), command(returned, 'harvest')];
+  const results = await Promise.all(harvests.map((mutation, index) =>
+    request(`harvest-session-${index}`, mutation, [200, 409])));
+  const winner = results.findIndex((result) => result.inventory?.rice === 1);
+  assert.notEqual(winner, -1);
+  const harvested = results[winner];
+  assert.equal(results[1 - winner].code, 'stale_revision');
+  assert.deepEqual(await request('third-session', harvests[winner]), harvested);
+  assert.equal((await request('third-session')).inventory.rice, 1);
   const sale = command(harvested, 'sell', { crop: 'rice' });
   const sold = await request('return-session', sale);
   assert.equal(sold.inventory.rice, 0);
