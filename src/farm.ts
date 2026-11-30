@@ -1,3 +1,4 @@
+import { loadWorldParcels } from './world-parcels.js';
 import type { Pool, PoolClient } from 'pg';
 import { animalCapacity, animalProductPrices, animalPrices, animalProduction, animalRosterExpression, breedingExpression, createAnimal, eligiblePair, setProductionTimer,
   type Animal, type AnimalSaleAction, type AnimalSpecies, type Breeding } from './livestock.js';
@@ -27,6 +28,7 @@ export type FarmCommand = {
   | { action: 'plant'; species?: never; animalId?: never; crop?: Crop; plotId?: PlotId }
   | { action: 'harvest' | 'water' | 'fertilize'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
+  | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_parcel' | 'buy_starter_parcel'; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_animal'; crop?: never; plotId?: never; species: AnimalSpecies; animalId?: never }
   | { action: 'feed_animal' | 'water_animal' | 'collect_animal'; crop?: never; plotId?: never; species?: never; animalId: string }
@@ -79,7 +81,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'plot_empty' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
+  | { ok: false; code: 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'plot_empty' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -157,7 +159,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
 }
 
 export class FarmStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly terrainRoot?: string) {}
 
   async load(playerUid: string): Promise<FarmState> {
     const { rows: [farm] } = await this.pool.query<FarmRow & { server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
@@ -232,10 +234,11 @@ export class FarmStore {
       building_kind: BuildingKind | null;
       town_order_key: TownOrderKey | null;
       town_order_date: string | null;
+      parcel_code: string | null;
       response: SavedFarmState;
     }>(
       `SELECT action, expected_revision, crop, plot_id, animal_species, animal_id, partner_id, building_kind,
-         town_order_key, to_char(town_order_date, 'YYYY-MM-DD') AS town_order_date, response
+         town_order_key, to_char(town_order_date, 'YYYY-MM-DD') AS town_order_date, parcel_code, response
        FROM starter_farm_commands WHERE player_uid = $1 AND command_id = $2`,
       [playerUid, command.commandId],
     );
@@ -246,6 +249,7 @@ export class FarmStore {
     const plotId = isPlotCommand ? command.plotId ?? 'starter' : null;
     const animalId = command.animalId?.toLowerCase() ?? null;
     const partnerId = command.partnerId?.toLowerCase() ?? null;
+    const parcelCode = command.action === 'buy_world_parcel' ? command.parcelCode : null;
     if (previous) {
       const previousCrop = previous.crop ?? (previous.action === 'plant' ? 'wheat' : null);
       const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'water', 'fertilize'].includes(previous.action) ? 'starter' : null);
@@ -253,7 +257,7 @@ export class FarmStore {
           previousCrop !== commandCrop || previousPlot !== plotId || previous.animal_species !== (command.species ?? null) ||
           previous.animal_id !== animalId || previous.partner_id !== partnerId ||
           previous.building_kind !== (command.building ?? null) || previous.town_order_key !== (command.orderKey ?? null) ||
-          previous.town_order_date !== (command.orderDate ?? null)) {
+          previous.town_order_date !== (command.orderDate ?? null) || previous.parcel_code !== parcelCode) {
         return { ok: false, code: 'command_id_reused', state };
       }
       return { ok: true, state: readSavedState(previous.response) };
@@ -347,6 +351,20 @@ export class FarmStore {
           [playerUid],
         );
         updated = claimed;
+        break;
+      }
+      case 'buy_world_parcel': {
+        const land = expansion && this.terrainRoot
+          ? await loadWorldParcels(client, this.terrainRoot, playerUid) : null;
+        const parcel = land?.parcels.find((entry) => entry.code === command.parcelCode);
+        if (!land || !parcel?.eligible) return { ok: false, code: 'world_parcel_unavailable', state };
+        if (parcel.owned) return { ok: false, code: 'parcel_already_owned', state };
+        if (farm.coins < parcel.price) return { ok: false, code: 'insufficient_coins', state };
+        await client.query('INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, $2)',
+          [land.worldId, parcel.code]);
+        coinDelta = -parcel.price;
+        reason = 'parcel_purchase';
+        updated = await this.adjustWallet(client, playerUid, coinDelta);
         break;
       }
       case 'buy_parcel': {
@@ -537,9 +555,9 @@ export class FarmStore {
     }
     const response = snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery, updatedBuildings, updatedFulfilled, updatedExpansion);
     await client.query(
-      `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null],
+      `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date, parcel_code)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null, parcelCode],
     );
     if (reason) {
       await client.query(

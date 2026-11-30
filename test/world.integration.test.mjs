@@ -243,7 +243,7 @@ test('a selected world serves real terrain to a second session of the same accou
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
   const app = createApp({
-    store: new FarmStore(pool),
+    store: new FarmStore(pool, root),
     worldStore: new WorldStore(pool),
     terrainRoot: root,
     terrainPreview: createTerrainPreview(config),
@@ -253,6 +253,7 @@ test('a selected world serves real terrain to a second session of the same accou
     try {
       await app.close();
       await pool.query('DELETE FROM world_requests WHERE player_uid = $1', [uid]);
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
     } finally {
       await pool.end();
       await rm(root, { recursive: true, force: true });
@@ -358,4 +359,32 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.ok(heights.size > 1);
   assert.deepEqual(waterValues, new Set([0, 1]));
   assert.equal((await terrain('manifest.json', 'other-account')).statusCode, 404);
+
+  assert.equal((await get('/v1/world/parcels', 'other-account')).statusCode, 404);
+  const land = (await get('/v1/world/parcels')).json();
+  assert.equal(land.parcels.length, 16);
+  assert.equal(new Set(land.parcels.map((parcel) => parcel.code)).size, 16);
+  const available = land.parcels.find((parcel) => parcel.eligible);
+  assert.ok(available, 'Pilot world should have a dry expansion parcel.');
+  const command = (revision, action, parcelCode) =>
+    ({ expectedRevision: revision, commandId: randomUUID(), action, ...(parcelCode ? { parcelCode } : {}) });
+  const submit = (payload, token = 'first-session') => app.inject({
+    method: 'POST', url: '/v1/farm/commands', payload, headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal((await submit(command(0, 'buy_world_parcel', available.code))).json().code, 'world_parcel_unavailable');
+  assert.equal((await submit(command(0, 'buy_starter_parcel'))).statusCode, 200);
+  await pool.query('UPDATE starter_farms SET coins = 20 WHERE player_uid = $1', [uid]);
+  const expansion = (await submit(command(1, 'buy_parcel'))).json();
+  const blocked = land.parcels.find((parcel) => !parcel.eligible);
+  assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', blocked.code))).json().code,
+    'world_parcel_unavailable');
+  const purchase = command(expansion.revision, 'buy_world_parcel', available.code);
+  const attempts = await Promise.all([submit(purchase), submit(purchase, 'second-session')]);
+  assert.ok(attempts.every((reply) => reply.statusCode === 200));
+  assert.deepEqual(attempts[0].json(), attempts[1].json());
+  assert.equal(attempts[0].json().wallet.coins, expansion.wallet.coins - available.price);
+  assert.equal((await submit({ ...purchase, parcelCode: blocked.code })).json().code, 'command_id_reused');
+  const owned = (await get('/v1/world/parcels', 'second-session')).json();
+  assert.equal(owned.parcels.find((parcel) => parcel.code === available.code).owned, true);
+
 });

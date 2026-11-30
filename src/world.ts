@@ -1,3 +1,4 @@
+import { loadWorldParcels } from './world-parcels.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -50,6 +51,10 @@ export class WorldStore {
       [playerUid],
     );
     return rows[0];
+  }
+
+  async loadParcels(playerUid: string, terrainRoot: string) {
+    return loadWorldParcels(this.pool, terrainRoot, playerUid);
   }
 
   async loadArtifact(playerUid: string) {
@@ -124,6 +129,11 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
   });
 
   if (terrainRoot) {
+    api.get('/world/parcels', async (request, reply) => {
+      const land = await store.loadParcels(request.playerUid, terrainRoot);
+      return land ?? reply.code(404).send({ code: 'world_parcels_unavailable' });
+    });
+
     api.get<{ Params: { filename: string } }>('/world/terrain/:filename', async (request, reply) => {
       const artifact = await store.loadArtifact(request.playerUid);
       const { filename } = request.params;

@@ -2,7 +2,7 @@
 
 Use a staging PostgreSQL instance reachable from the Docker host and a
 matching Firebase project with Email/Password authentication enabled.
-Apply the database repository's migrations through 000026 before starting
+Apply the database repository's migrations through 000027 before starting
 the services. Use the Firebase project's public web API key in client builds
 and a dedicated staging service identity for the API.
 
@@ -115,3 +115,17 @@ choose an area after cancellation.
 New terrain manifests also include elevation range, steep-land percentage,
 and water coverage by tile. These are sampled terrain statistics. Older
 manifests continue to use their world-wide elevation range for rendering.
+
+### World land parcels
+
+Apply migration 000027 first. The exporter lays out sixteen equal
+parcels inside the selected boundary. Each is assessed for sampled
+surface water and steep terrain. Purchases require a verified starter
+site, an owned farm expansion, and an eligible parcel outside the
+starter footprint. The server currently charges 10 coins per purchase.
+
+The authenticated `GET /v1/world/parcels` returns parcel boundaries,
+terrain estimates, and ownership. Submit a `buy_world_parcel` command
+with the parcel code, revision, and command ID through the usual farm
+command endpoint. Ownership and the wallet debit commit together.
+Existing saved worlds without a parcel grid remain playable.

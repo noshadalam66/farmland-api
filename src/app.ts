@@ -30,7 +30,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'water', 'fertilize', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'water', 'fertilize', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_world_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     partnerId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
@@ -38,9 +38,13 @@ const commandSchema = {
     orderDate: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' },
     building: { type: 'string', enum: buildingKinds },
     species: { type: 'string', enum: animalSpecies },
+    parcelCode: { type: 'string', pattern: '^[0-3]-[0-3]$' },
     plotId: { type: 'string', enum: ['starter', 'expansion'] },
   },
   allOf: [
+    { if: { properties: { action: { const: 'buy_world_parcel' } } },
+      then: { required: ['parcelCode'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { required: ['parcelCode'] } } },
     { if: { properties: { action: { const: 'fulfil_town_order' } } },
       then: { required: ['orderKey', 'orderDate'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { anyOf: [{ required: ['orderKey'] }, { required: ['orderDate'] }] } } },
