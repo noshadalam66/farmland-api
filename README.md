@@ -185,6 +185,17 @@ Wheat, flour, and milk offers unlock at two, three, and four residents.
 Each offer can be fulfilled once per UTC day. Changes to inventory, coins,
 and the receipt commit together.
 
+### Crop care
+
+Apply database migration 000023 before deploying this API. Use the
+existing authenticated farm command endpoint with `action: "water"` or
+`action: "fertilize"`. Both accept an optional `plotId` and use the
+normal command ID and revision rules. Each treatment can be applied once
+while a crop is growing. Applying both increases the harvest from one
+unit to two. Treatments are free in the MVP and preserve the original
+maturity time. The snapshot includes treatment flags when applied and
+includes `expectedYield` when the crop earns the bonus.
+
 ### Phase 3 farming acceptance
 
 With the gameplay migrations applied to a disposable database, run
