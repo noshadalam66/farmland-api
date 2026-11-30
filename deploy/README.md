@@ -92,3 +92,12 @@ The versioned [Terraform foundation](terraform/README.md) is included with
 the API for review. It provides staging, load-test, and production
 configuration. Cloud application and the installed-client acceptance
 remain separate deployment steps.
+
+### Geographic attribution in terrain packages
+
+A terrain region may declare a `geography` object with a label and metadata
+for its elevation and water inputs. Each declared layer lists attribution
+and license text. `resolutionMeters` is optional and describes the nominal
+source resolution, which differs from the game mesh's sample spacing.
+The preview API and the generated world manifest expose the same configured
+metadata. Older catalogs and saved manifests continue to load.

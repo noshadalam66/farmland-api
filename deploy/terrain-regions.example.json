@@ -3,22 +3,56 @@
   "regions": [
     {
       "id": "san-francisco",
-      "bounds": { "south": 37.73, "west": -122.53, "north": 37.79, "east": -122.46 },
+      "bounds": {
+        "south": 37.73,
+        "west": -122.53,
+        "north": 37.79,
+        "east": -122.46
+      },
       "source": "elevation.tif",
       "sourceId": "USGS-3DEP/USGS_13_n38w123_20220810",
       "water": {
         "source": "water/tl_2024_06075_areawater.shp",
         "sourceId": "TIGER2024/tl_2024_06075_areawater"
+      },
+      "geography": {
+        "label": "San Francisco, California",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        }
       }
     },
     {
       "id": "lake-natoma",
-      "bounds": { "south": 38.62, "west": -121.19, "north": 38.66, "east": -121.15 },
+      "bounds": {
+        "south": 38.62,
+        "west": -121.19,
+        "north": 38.66,
+        "east": -121.15
+      },
       "source": "lake-natoma/elevation.tif",
       "sourceId": "USGS-3DEP/USGS_13_n39w122_20250520",
       "water": {
         "source": "lake-natoma/water/tl_2024_06067_areawater.shp",
         "sourceId": "TIGER2024/tl_2024_06067_areawater"
+      },
+      "geography": {
+        "label": "Lake Natoma, California",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        }
       }
     }
   ]

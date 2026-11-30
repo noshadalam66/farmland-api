@@ -186,14 +186,20 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
+  const geography = {
+    label: 'San Francisco pilot',
+    elevation: { attribution: 'USGS 3DEP', license: 'U.S. public domain', resolutionMeters: 10 },
+    water: { attribution: 'Census TIGER/Line', license: 'U.S. public domain' },
+  };
   const west = {
     id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
-    source: realSource, sourceId: 'USGS-3DEP',
+    source: realSource, sourceId: 'USGS-3DEP', geography,
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
   const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
     ? {
         id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
+        geography: { ...geography, label: 'Lake Natoma pilot' },
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
         sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
         water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },
@@ -282,6 +288,8 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
   assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });
   assert.deepEqual(manifest.overview, previewed.json().overview);
+  assert.deepEqual(previewed.json().geography, { ...expectedRegion.geography, regionId: expectedRegion.id });
+  assert.deepEqual(manifest.geography, previewed.json().geography);
   assert.ok(manifest.starterSite);
   assert.deepEqual(manifest.starterSite, previewed.json().starterSite);
   assert.equal(manifest.sourceId, expectedRegion.sourceId);

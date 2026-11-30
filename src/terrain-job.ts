@@ -4,7 +4,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Pool } from 'pg';
-import { selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
+import { geographyArguments, selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 
 type TerrainLease = {
   worldId: string;
@@ -53,6 +53,7 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
         '--latitude', String(job.latitude), '--longitude', String(job.longitude),
         '--area-km2', String(job.areaKm2),
         ...(job.sideMeters === null ? [] : ['--side-meters', String(job.sideMeters)]),
+        ...geographyArguments(source),
         ...(source.water ? ['--water-source', source.water.source, '--water-source-id', source.water.sourceId] : []),
       ], { timeout: 120_000, killSignal: 'SIGKILL' });
     } catch (error) {
