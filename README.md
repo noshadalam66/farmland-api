@@ -223,7 +223,7 @@ verify the transitions and retries without waiting for production.
 
 ### Phase 5 industry and market
 
-Apply migration 000017 before deploying the API. A player who owns a grain
+Apply migration 000025 before deploying the API. A player who owns a grain
 mill can buy a bakery for 24 coins. Each batch takes 90 seconds and uses
 one flour, one milk, and one egg. A collected loaf can be sold for 22 coins
 or used to fill a 30-coin daily bread contract once the town reaches five
@@ -231,6 +231,14 @@ residents. The starter warehouse holds three loaves. For 18 coins, players
 with a bakery can upgrade it to twelve. A finished batch stays ready until
 storage is available. The farm snapshot exposes the recipe, prices, stock, and batch
 deadline. All commands use the existing revision and replay protection.
+
+
+Use `queue_baking` to reserve ingredients for a second loaf while a batch
+exists. The queued loaf starts when the first finishes, or immediately
+if the first is already ready. Both timers continue offline. Collect in
+order, subject to warehouse capacity. Daily supply rewards include a
+bounded weekend demand premium of up to 20% in UTC. The same quote is
+used for display and payment, and the previous day's offers expire.
 
 ### Phase 6 town infrastructure
 

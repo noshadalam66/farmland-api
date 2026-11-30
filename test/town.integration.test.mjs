@@ -5,6 +5,21 @@ import { Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
 
+import { orderState, planTownOrder } from '../dist/town-orders.js';
+
+test('contract rewards follow UTC demand bands and honor the displayed day', () => {
+  const friday = new Date('2026-11-27T23:59:59Z');
+  const saturday = new Date('2026-11-28T00:00:00Z');
+  const weekday = orderState(friday, 5, []);
+  const weekend = orderState(saturday, 5, []);
+  const bread = (state) => state.offers.find((offer) => offer.key === 'bread_supply');
+  assert.equal(bread(weekday).reward, 30);
+  assert.equal(bread(weekend).reward, 36);
+  const inventory = { wheat: 0, flour: 0, milk: 0, bread: 1 };
+  assert.equal(planTownOrder('bread_supply', weekday.date, saturday, 5, [], inventory), 'town_order_expired');
+  assert.equal(planTownOrder('bread_supply', weekend.date, saturday, 5, [], inventory).reward, bread(weekend).reward);
+});
+
 test('town buildings charge once and residents arrive from server time', async (t) => {
   assert.ok(process.env.TEST_DATABASE_URL, 'Set TEST_DATABASE_URL to a test database with migrations 000013–000015.');
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
@@ -89,6 +104,8 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.equal(grown.town.wellbeing, 77);
   assert.deepEqual((await load('other')).json().town.served, { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0 });
 
+  const weekend = [0, 6].includes(new Date(grown.serverTime).getUTCDay());
+  const demandReward = (base) => weekend ? base + Math.floor(base / 5) : base;
   const order = { commandId: randomUUID(), expectedRevision: grown.revision, action: 'fulfil_town_order',
     orderKey: 'wheat_supply', orderDate: grown.townOrders.date };
   assert.equal((await send({ ...order, orderDate: '2000-01-01' })).json().code, 'town_order_expired');
@@ -101,7 +118,7 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.deepEqual(results.map((response) => response.statusCode), [200, 200]);
   assert.deepEqual(results[0].json(), results[1].json());
   const fulfilled = results[0].json();
-  assert.equal(fulfilled.wallet.coins, grown.wallet.coins + 8);
+  assert.equal(fulfilled.wallet.coins, grown.wallet.coins + demandReward(8));
   assert.equal(fulfilled.inventory.wheat, 2);
   assert.equal(fulfilled.townOrders.offers[0].fulfilled, true);
   assert.equal((await send({ ...order, commandId: randomUUID(), expectedRevision: fulfilled.revision })).json().code,
@@ -115,13 +132,13 @@ test('town buildings charge once and residents arrive from server time', async (
     assert.equal(response.statusCode, 200);
     const state = response.json();
     assert.equal(state.inventory[item], 0);
-    assert.equal(state.wallet.coins, next.wallet.coins + reward);
+    assert.equal(state.wallet.coins, next.wallet.coins + demandReward(reward));
     next = state;
   }
   const orderCredits = await pool.query(
     "SELECT coin_delta FROM farm_wallet_entries WHERE player_uid = $1 AND reason = 'town_order' ORDER BY coin_delta", [uid],
   );
-  assert.deepEqual(orderCredits.rows, [{ coin_delta: 8 }, { coin_delta: 10 }, { coin_delta: 12 }, { coin_delta: 30 }]);
+  assert.deepEqual(orderCredits.rows, [8, 10, 12, 30].map((base) => ({ coin_delta: demandReward(base) })));
 
   await pool.query('UPDATE starter_farms SET coins = 200 WHERE player_uid = $1', [uid]);
   next = (await load('first')).json();
