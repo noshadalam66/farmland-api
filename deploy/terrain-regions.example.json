@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "regions": [
+    {
+      "id": "san-francisco",
+      "bounds": { "south": 37.73, "west": -122.53, "north": 37.79, "east": -122.46 },
+      "source": "elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n38w123_20220810",
+      "water": {
+        "source": "water/tl_2024_06075_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_06075_areawater"
+      }
+    }
+  ]
+}

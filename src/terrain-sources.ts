@@ -1,0 +1,89 @@
+import { access, readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export type TerrainSource = {
+  source: string;
+  sourceId: string;
+  water?: { source: string; sourceId: string };
+};
+type Bounds = { south: number; west: number; north: number; east: number };
+export type TerrainRegion = TerrainSource & { id: string; bounds: Bounds };
+export type TerrainSourceConfig = { python: string; exporter: string } &
+  (TerrainSource | { regions: TerrainRegion[] });
+
+export function selectTerrainSource(config: TerrainSourceConfig, latitude: number, longitude: number) {
+  if (!('regions' in config)) return config;
+  return config.regions.find(({ bounds }) =>
+    latitude >= bounds.south && latitude <= bounds.north &&
+    longitude >= bounds.west && longitude < bounds.east,
+  );
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function text(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim() === '') throw new Error(`Invalid terrain catalog ${label}.`);
+  return value.trim();
+}
+
+function coordinate(value: unknown, limit: number, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > limit)
+    throw new Error(`Invalid terrain catalog ${label}.`);
+  return value;
+}
+
+async function parseRegion(value: unknown, folder: string): Promise<TerrainRegion> {
+  if (!isObject(value) || !isObject(value.bounds)) throw new Error('A terrain region needs a bounds object.');
+  const bounds = {
+    south: coordinate(value.bounds.south, 80, 'south'),
+    north: coordinate(value.bounds.north, 80, 'north'),
+    west: coordinate(value.bounds.west, 180, 'west'),
+    east: coordinate(value.bounds.east, 180, 'east'),
+  };
+  if (bounds.south >= bounds.north || bounds.west >= bounds.east)
+    throw new Error('Terrain region bounds must be ordered and may not cross the antimeridian.');
+
+  if (value.water !== undefined && !isObject(value.water))
+    throw new Error('Terrain region water must provide a dataset path and identifier.');
+  const water = value.water ? {
+    source: resolve(folder, text(value.water.source, 'water.source')),
+    sourceId: text(value.water.sourceId, 'water.sourceId'),
+  } : undefined;
+  const source = resolve(folder, text(value.source, 'source'));
+  await access(source);
+  if (water) await access(water.source);
+  return { id: text(value.id, 'id'), bounds, source, sourceId: text(value.sourceId, 'sourceId'), water };
+}
+
+export async function readTerrainSourceConfig(env: NodeJS.ProcessEnv): Promise<TerrainSourceConfig | undefined> {
+  const { TERRAIN_REGION_CATALOG, TERRAIN_SOURCE, TERRAIN_SOURCE_ID, TERRAIN_WATER_SOURCE,
+    TERRAIN_WATER_SOURCE_ID, TERRAIN_PYTHON } = env;
+  const engine = {
+    python: TERRAIN_PYTHON ?? 'python3',
+    exporter: fileURLToPath(new URL('../workers/terrain/export.py', import.meta.url)),
+  };
+  if (TERRAIN_REGION_CATALOG) {
+    const path = resolve(TERRAIN_REGION_CATALOG);
+    const catalog: unknown = JSON.parse(await readFile(path, 'utf8'));
+    if (!isObject(catalog) || catalog.version !== 1 || !Array.isArray(catalog.regions) || !catalog.regions.length)
+      throw new Error('Supply a version 1 terrain catalog with at least one region.');
+    const regions = await Promise.all(catalog.regions.map((region) => parseRegion(region, dirname(path))));
+    if (new Set(regions.map(({ id }) => id)).size !== regions.length)
+      throw new Error('Terrain region IDs must be unique.');
+    return { ...engine, regions };
+  }
+
+  if (Boolean(TERRAIN_SOURCE) !== Boolean(TERRAIN_SOURCE_ID) ||
+      Boolean(TERRAIN_WATER_SOURCE) !== Boolean(TERRAIN_WATER_SOURCE_ID) ||
+      (TERRAIN_WATER_SOURCE && !TERRAIN_SOURCE)) throw new Error('Set terrain source paths and identifiers in pairs.');
+  if (!TERRAIN_SOURCE || !TERRAIN_SOURCE_ID) return undefined;
+  const source = resolve(TERRAIN_SOURCE);
+  const water = TERRAIN_WATER_SOURCE && TERRAIN_WATER_SOURCE_ID
+    ? { source: resolve(TERRAIN_WATER_SOURCE), sourceId: TERRAIN_WATER_SOURCE_ID } : undefined;
+  await access(source);
+  if (water) await access(water.source);
+  return { ...engine, source, sourceId: TERRAIN_SOURCE_ID, water };
+}

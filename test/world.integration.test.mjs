@@ -10,6 +10,7 @@ import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
 import { WorldStore } from '../dist/world.js';
 import { createTerrainPreview } from '../dist/terrain-preview.js';
+import { readTerrainSourceConfig } from '../dist/terrain-sources.js';
 import { processTerrainJob } from '../dist/terrain-job.js';
 
 test('world selection is private, bounded, and safe to retry', async (t) => {
@@ -184,12 +185,20 @@ test('a selected world serves real terrain to a second session of the same accou
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
-  const config = {
-    root, source: realSource, sourceId: 'USGS-3DEP',
-    python: process.env.TERRAIN_PYTHON ?? 'python3',
-    exporter: fileURLToPath(new URL('../workers/terrain/export.py', import.meta.url)),
+  const catalog = join(root, 'regions.json');
+  const west = {
+    id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
+    source: realSource, sourceId: 'USGS-3DEP',
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
+  const east = {
+    ...west, id: 'east', sourceId: 'USGS-3DEP/east-fixture',
+    bounds: { ...west.bounds, west: -122.493, east: -122.47 },
+  };
+  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east] }));
+  const config = { root, ...await readTerrainSourceConfig({
+    TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
+  }) };
   const app = createApp({
     store: new FarmStore(pool),
     worldStore: new WorldStore(pool),
@@ -224,8 +233,11 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
   const previewed = await preview(supported);
   assert.equal(previewed.statusCode, 200);
-  assert.equal(previewed.json().sourceId, config.sourceId);
-  assert.equal(previewed.json().waterSourceId, config.water.sourceId);
+  assert.equal(previewed.json().sourceId, west.sourceId);
+  assert.equal(previewed.json().waterSourceId, west.water.sourceId);
+  const easternPreview = await preview({ latitude: 37.7598, longitude: -122.487, areaKm2: 1 });
+  assert.equal(easternPreview.statusCode, 200);
+  assert.equal(easternPreview.json().sourceId, east.sourceId);
   assert.equal((await get('/v1/world')).statusCode, 404);
   assert.equal((await preview({ ...supported, latitude: 0, longitude: 0 })).statusCode, 422);
 
