@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { TerrainJobConfig } from './terrain-job.js';
 
-export type PreviewArea = { latitude: number; longitude: number; areaKm2: 1 | 4 | 9 };
+export type PreviewArea = { latitude: number; longitude: number; areaKm2: 1 | 4 | 9; sideMeters?: number };
 export type PreviewConfig = Omit<TerrainJobConfig, 'root'>;
 
 const run = promisify(execFile);
@@ -20,6 +20,7 @@ export function createTerrainPreview(config: PreviewConfig) {
         config.exporter, config.source, '--preview', '--source-id', config.sourceId,
         '--latitude', String(area.latitude), '--longitude', String(area.longitude),
         '--area-km2', String(area.areaKm2),
+        ...(area.sideMeters === undefined ? [] : ['--side-meters', String(area.sideMeters)]),
         ...(config.water ? ['--water-source', config.water.source, '--water-source-id', config.water.sourceId] : []),
       ], { timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 });
       return { status: 200, preview: { ...JSON.parse(stdout), ...area } } as const;

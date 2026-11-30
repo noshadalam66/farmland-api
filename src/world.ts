@@ -8,7 +8,8 @@ type WorldSelection = PreviewArea & { requestId: string };
 
 type WorldSubmission = WorldSelection & { replaceFailedRequestId?: string };
 
-type WorldRequest = WorldSelection & {
+type WorldRequest = Omit<WorldSelection, "sideMeters"> & {
+  sideMeters: number | null;
   worldId: string;
   status: 'queued' | 'generating' | 'ready' | 'failed';
   createdAt: Date;
@@ -18,6 +19,7 @@ type WorldRequest = WorldSelection & {
 const areaProperties = {
     latitude: { type: 'number', minimum: -80, maximum: 80 },
     longitude: { type: 'number', minimum: -180, exclusiveMaximum: 180 },
+    sideMeters: { type: 'integer', minimum: 500, maximum: 3000 },
     areaKm2: { type: 'integer', enum: [1, 4, 9] },
 } as const;
 
@@ -32,8 +34,12 @@ const selectionSchema = {
   },
 } as const;
 
+function validBoundary(area: PreviewArea) {
+  return area.sideMeters === undefined || Math.ceil(area.sideMeters / 1000) ** 2 === area.areaKm2;
+}
+
 const worldColumns = `world_id AS "worldId", request_id AS "requestId",
-  latitude, longitude, area_km2 AS "areaKm2", status, created_at AS "createdAt", failure_code AS "failureCode"`;
+  latitude, longitude, area_km2 AS "areaKm2", side_meters AS "sideMeters", status, created_at AS "createdAt", failure_code AS "failureCode"`;
 
 export class WorldStore {
   constructor(private readonly pool: Pool) {}
@@ -60,11 +66,11 @@ export class WorldStore {
   async replaceFailed(playerUid: string, selection: WorldSelection, failedRequestId: string) {
     const { rows: [world] } = await this.pool.query<WorldRequest>(
       `UPDATE world_requests
-       SET request_id = $2, latitude = $3, longitude = $4, area_km2 = $5,
+       SET request_id = $2, latitude = $3, longitude = $4, area_km2 = $5, side_meters = $6,
            status = 'queued', failure_code = NULL, created_at = statement_timestamp()
-       WHERE player_uid = $1 AND request_id = $6 AND status = 'failed' AND request_id <> $2
+       WHERE player_uid = $1 AND request_id = $7 AND status = 'failed' AND request_id <> $2
        RETURNING ${worldColumns}`,
-      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, failedRequestId],
+      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null, failedRequestId],
     );
     if (world) return { created: true, world };
     return { created: false, world: await this.load(playerUid) };
@@ -72,11 +78,11 @@ export class WorldStore {
 
   async queue(playerUid: string, selection: WorldSelection) {
     const { rows: [created] } = await this.pool.query<WorldRequest>(
-      `INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2, side_meters)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (player_uid) DO NOTHING
        RETURNING ${worldColumns}`,
-      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2],
+      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null],
     );
     if (created) return { created: true, world: created };
 
@@ -93,6 +99,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
         required: ['latitude', 'longitude', 'areaKm2'], properties: areaProperties,
       } },
     }, async (request, reply) => {
+      if (!validBoundary(request.body)) return reply.code(400).send({ code: 'invalid_world_boundary' });
       const result = await preview(request.playerUid, request.body);
       if (result.status !== 200) return reply.code(result.status).send({ code: result.code });
       return result.preview;
@@ -134,6 +141,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
     schema: { body: selectionSchema },
   }, async (request, reply) => {
     const selection = request.body;
+    if (!validBoundary(selection)) return reply.code(400).send({ code: 'invalid_world_boundary' });
     const { created, world } = selection.replaceFailedRequestId
       ? await store.replaceFailed(request.playerUid, selection, selection.replaceFailedRequestId)
       : await store.queue(request.playerUid, selection);
@@ -144,7 +152,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       return reply.code(409).send({ code: 'world_already_exists', world });
     }
     if (world.latitude !== selection.latitude || world.longitude !== selection.longitude ||
-        world.areaKm2 !== selection.areaKm2) {
+        world.areaKm2 !== selection.areaKm2 || world.sideMeters !== (selection.sideMeters ?? null)) {
       return reply.code(409).send({ code: 'request_id_reused', world });
     }
     return world;

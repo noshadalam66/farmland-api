@@ -11,6 +11,7 @@ type TerrainLease = {
   latitude: number;
   longitude: number;
   areaKm2: number;
+  sideMeters: number | null;
 };
 
 export type TerrainJobConfig = {
@@ -35,7 +36,7 @@ async function claim(pool: Pool): Promise<TerrainLease | undefined> {
      SET status = 'generating', lease_id = $1, lease_expires_at = statement_timestamp() + interval '5 minutes'
      FROM candidate WHERE world.world_id = candidate.world_id
      RETURNING world.world_id AS "worldId", world.lease_id AS "leaseId",
-       latitude, longitude, area_km2 AS "areaKm2"`,
+       latitude, longitude, area_km2 AS "areaKm2", side_meters AS "sideMeters"`,
     [randomUUID()],
   );
   return job;
@@ -55,6 +56,7 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
       config.exporter, config.source, output, '--source-id', config.sourceId,
       '--latitude', String(job.latitude), '--longitude', String(job.longitude),
       '--area-km2', String(job.areaKm2),
+      ...(job.sideMeters === null ? [] : ['--side-meters', String(job.sideMeters)]),
       ...(config.water ? ['--water-source', config.water.source, '--water-source-id', config.water.sourceId] : []),
     ], { timeout: 120_000, killSignal: 'SIGKILL' });
   } catch (error) {
