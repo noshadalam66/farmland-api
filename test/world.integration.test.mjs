@@ -256,6 +256,8 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
   assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });
   assert.deepEqual(manifest.overview, previewed.json().overview);
+  assert.ok(manifest.starterSite);
+  assert.deepEqual(manifest.starterSite, previewed.json().starterSite);
   assert.equal(manifest.sourceId, 'USGS-3DEP');
   assert.equal(manifest.waterMask.sourceId, 'Census-TIGER-2024');
 

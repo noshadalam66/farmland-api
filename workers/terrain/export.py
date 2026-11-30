@@ -51,6 +51,39 @@ def terrain_overview(heights, spacing, water):
     }
 
 
+def find_starter_site(heights, spacing, water):
+    if water is None:
+        return None
+
+    # Test four-cell squares, including their perimeter, on the sampled terrain.
+    window = 5
+    margin = window // 2
+    samples = np.lib.stride_tricks.sliding_window_view(heights, (window, window))
+    wet = np.lib.stride_tricks.sliding_window_view(water, (window, window))
+    low = samples.min(axis=(-2, -1))
+    high = samples.max(axis=(-2, -1))
+    grade_north, grade_east = np.gradient(heights.astype(np.float64), spacing)
+    steep = np.lib.stride_tricks.sliding_window_view(
+        np.hypot(grade_north, grade_east) > 0.12, (window, window)
+    )
+    footprint = (window - 1) * spacing
+    suitable = ~wet.any(axis=(-2, -1)) & ~steep.any(axis=(-2, -1)) & ((high - low) <= footprint * 0.12)
+    rows, columns = np.where(suitable)
+    if rows.size == 0:
+        return None
+
+    center_row = (heights.shape[0] - 1) / 2
+    center_column = (heights.shape[1] - 1) / 2
+    index = np.argmin((rows + margin - center_row) ** 2 + (columns + margin - center_column) ** 2)
+    row, column = rows[index], columns[index]
+    return {
+        "eastMeters": float((column + margin - center_column) * spacing),
+        "northMeters": float((center_row - row - margin) * spacing),
+        "elevationMeters": float(high[row, column]),
+        "footprintMeters": footprint,
+    }
+
+
 def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
@@ -89,8 +122,10 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
 
     water = rasterize_water(water_source, grid) if water_source is not None else None
     overview = terrain_overview(heights, spacing, water)
+    starter_site = find_starter_site(heights, spacing, water)
     if output is None:
-        return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview}
+        return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
+                "starterSite": starter_site}
 
     chunks = []
     output.mkdir()
@@ -121,6 +156,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "encoding": "float32-le",
             "chunks": chunks,
             "overview": overview,
+            "starterSite": starter_site,
         }
         if side_meters is not None:
             manifest["sideMeters"] = side_meters
