@@ -257,6 +257,14 @@ and add recreation coverage for six residents each. The hospital requires a
 clinic and adds healthcare coverage for twelve residents. Recreation can
 raise wellbeing, which remains capped at 100%.
 
+Apply migration 000026 before deploying the Phase 6 API. New rowhouses
+require spare utility capacity to build and wait for workshop jobs,
+education, and healthcare before residents begin arriving. The last
+required service starts their first 60-second arrival cycle. Existing
+cottages and rowhouses keep their move-in schedules. The town snapshot
+exposes resident counts by housing type and identifies waiting housing
+and missing services.
+
 ### Phase 0 discovery baseline
 
 See the [discovery baseline](docs/phase-zero.md) for the pilot datasets,
