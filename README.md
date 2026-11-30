@@ -277,3 +277,18 @@ the last read `expectedRevision` on edit. A missing profile returns empty
 names at revision zero. A stale edit returns HTTP 409 and the latest profile.
 The routes derive ownership from the Firebase UID and do not publish
 profile names on the leaderboard.
+
+
+### Phase 4 livestock care and incubation
+
+Apply database migration 000024 before deploying the API. The authenticated
+farm command endpoint accepts `water_animal` with an `animalId` during an
+active production cycle. Watering uses the normal revision and command ID
+rules, adds one milk or egg at collection, and clears when the cycle ends.
+A chicken pair consumes one egg when starting incubation. Goats use the
+same breeding flow without an egg cost. Incubations already in progress
+retain their timer and collect without an additional charge.
+
+Offspring inherit a production trait derived from both parents with a
+server-generated variation of one point. Each point reduces the production
+duration by 2.5%, capped at 10%. Existing animals start with a neutral trait.
