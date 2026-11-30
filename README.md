@@ -308,3 +308,17 @@ retain their timer and collect without an additional charge.
 Offspring inherit a production trait derived from both parents with a
 server-generated variation of one point. Each point reduces the production
 duration by 2.5%, capped at 10%. Existing animals start with a neutral trait.
+
+
+### Phase 7 operations
+
+The API issues an `X-Request-Id` for each response and exposes it to the
+configured WebGL origin. Search structured logs by `reqId` when a player
+supplies a support reference. The `api_request` event records method, route
+template, status, and duration. The `farm_command_response` event records
+the action and outcome. Counts include retries and are request counts.
+
+The authenticated `POST /v1/analytics` accepts only the opt-in `farm_opened`
+event and a platform label. The client sends no additional event fields.
+Group `opt_in_client_event` log entries by platform to view opt-in opens.
+The event counts represent opens, including repeat visits.
