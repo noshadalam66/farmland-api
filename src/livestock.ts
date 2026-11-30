@@ -24,6 +24,8 @@ export type Animal = {
   motherId: string | null;
   fatherId: string | null;
   matureAt: string | null;
+  watered?: true;
+  productionTrait?: number;
 };
 
 export type Breeding = {
@@ -37,7 +39,9 @@ const utc = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-
 const animalJson = `jsonb_build_object(
   'animalId', animal_id, 'species', species, 'sex', sex,
   'acquiredAt', ${utc('acquired_at')}, 'productReadyAt', ${utc('product_ready_at')},
-  'motherId', mother_id, 'fatherId', father_id, 'matureAt', ${utc('mature_at')})`;
+  'motherId', mother_id, 'fatherId', father_id, 'matureAt', ${utc('mature_at')})
+  || CASE WHEN watered THEN '{"watered":true}'::jsonb ELSE '{}'::jsonb END
+  || CASE WHEN production_trait > 0 THEN jsonb_build_object('productionTrait', production_trait) ELSE '{}'::jsonb END`;
 
 export const animalRosterExpression = `COALESCE((
   SELECT jsonb_agg(${animalJson} ORDER BY acquired_at, animal_id)
@@ -56,10 +60,14 @@ export async function createAnimal(client: PoolClient, playerUid: string, specie
   const sex = parents ? (randomInt(2) === 0 ? 'female' : 'male')
     : females * 2 <= sameSpecies.length ? 'female' : 'male';
   const matureAt = parents && now ? new Date(now.getTime() + 120_000) : null;
+  const parentTraits = parents ? animals.filter((animal) =>
+    animal.animalId === parents.motherId || animal.animalId === parents.fatherId) : [];
+  const inherited = parentTraits.reduce((total, parent) => total + (parent.productionTrait ?? 0), 0);
+  const trait = parents ? Math.max(0, Math.min(4, Math.round(inherited / 2) + randomInt(-1, 2))) : 0;
   const { rows: [{ animal }] } = await client.query<{ animal: Animal }>(
-    `INSERT INTO farm_animals (player_uid, species, sex, mother_id, father_id, mature_at)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${animalJson} AS animal`,
-    [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null, matureAt],
+    `INSERT INTO farm_animals (player_uid, species, sex, mother_id, father_id, mature_at, production_trait)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${animalJson} AS animal`,
+    [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null, matureAt, trait],
   );
   return animal;
 }
@@ -88,7 +96,7 @@ export function eligiblePair(animals: Animal[], first: Animal, second: Animal, n
 
 export async function setProductionTimer(client: PoolClient, playerUid: string, animalId: string, readyAt: Date | null) {
   await client.query(
-    'UPDATE farm_animals SET product_ready_at = $3 WHERE player_uid = $1 AND animal_id = $2',
+    'UPDATE farm_animals SET product_ready_at = $3, watered = false WHERE player_uid = $1 AND animal_id = $2',
     [playerUid, animalId, readyAt],
   );
 }

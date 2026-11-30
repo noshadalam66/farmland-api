@@ -253,6 +253,8 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   const feed = { commandId: randomUUID(), expectedRevision: roster.revision, action: 'feed_animal', animalId: chickenId };
   assert.equal((await submit('web', { ...feed, animalId: randomUUID() })).json().code, 'animal_not_owned');
   assert.equal((await submit('web', { ...feed, animalId: 'invalid' })).statusCode, 400);
+  const water = { ...feed, commandId: randomUUID(), action: 'water_animal' };
+  assert.equal((await submit('ios', water)).json().code, 'animal_not_fed');
   const fedChicken = await submit('android', feed);
   assert.equal(fedChicken.statusCode, 200);
   const feeding = fedChicken.json();
@@ -260,15 +262,24 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(Date.parse(feeding.livestock.animals[0].productReadyAt) - Date.parse(feeding.serverTime), 60_000);
   assert.deepEqual((await submit('web', feed)).json(), feeding);
   assert.deepEqual((await load('ios')).json().livestock, feeding.livestock);
-  const collect = { ...feed, commandId: randomUUID(), expectedRevision: feeding.revision, action: 'collect_animal' };
+  water.expectedRevision = feeding.revision;
+  const watered = (await submit('web', water)).json();
+  assert.equal(watered.livestock.animals[0].watered, true);
+  assert.equal(watered.livestock.animals[0].productReadyAt, feeding.livestock.animals[0].productReadyAt);
+  assert.deepEqual((await submit('android', water)).json(), watered);
+  assert.deepEqual((await load('ios')).json().livestock, watered.livestock);
+  assert.equal((await submit('ios', { ...water, commandId: randomUUID(), expectedRevision: watered.revision })).json().code,
+    'animal_already_watered');
+  const collect = { ...feed, commandId: randomUUID(), expectedRevision: watered.revision, action: 'collect_animal' };
   assert.equal((await submit('ios', collect)).json().code, 'product_not_ready');
-  assert.equal((await submit('ios', { ...feed, commandId: randomUUID(), expectedRevision: feeding.revision })).json().code,
+  assert.equal((await submit('ios', { ...feed, commandId: randomUUID(), expectedRevision: watered.revision })).json().code,
     'animal_already_fed');
 
   await pool.query("UPDATE farm_animals SET product_ready_at = now() - interval '1 second' WHERE animal_id = $1", [chickenId]);
   const eggs = await submit('ios', collect);
   assert.equal(eggs.statusCode, 200);
-  assert.equal(eggs.json().inventory.eggs, 1);
+  assert.equal(eggs.json().inventory.eggs, 2);
+  assert.equal(eggs.json().livestock.animals[0].watered, undefined);
   assert.equal(eggs.json().livestock.animals[0].productReadyAt, null);
   assert.deepEqual((await submit('android', collect)).json(), eggs.json());
 
@@ -282,7 +293,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   const milk = await submit('android', { ...collect, commandId: randomUUID(), expectedRevision: fedGoat.json().revision, animalId: goatId });
   assert.equal(milk.statusCode, 200);
   assert.equal(milk.json().inventory.milk, 1);
-  assert.equal(milk.json().inventory.eggs, 1);
+  assert.equal(milk.json().inventory.eggs, 2);
 
   const milkState = milk.json();
   await pool.query('UPDATE starter_farms SET coins = 6 WHERE player_uid = $1', [playerUid]);
@@ -297,8 +308,14 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
     animalId: chickenId, partnerId: father.animalId };
   assert.equal((await submit('ios', { ...breed, partnerId: goatId })).json().code, 'invalid_breeding_pair');
   assert.equal((await submit('ios', { ...breed, partnerId: chickenId })).json().code, 'invalid_breeding_pair');
+  await pool.query('UPDATE starter_farms SET eggs = 0 WHERE player_uid = $1', [playerUid]);
+  assert.equal((await submit('ios', breed)).json().code, 'insufficient_animal_product');
+  await pool.query('UPDATE starter_farms SET eggs = 2 WHERE player_uid = $1', [playerUid]);
+  await pool.query('UPDATE farm_animals SET production_trait = 3 WHERE animal_id IN ($1, $2)', [chickenId, father.animalId]);
   const breeding = await submit('ios', breed);
   assert.equal(breeding.statusCode, 200);
+  assert.equal(breeding.json().inventory.eggs, 1);
+  assert.deepEqual((await submit('android', breed)).json(), breeding.json());
   const pendingBreeding = breeding.json().livestock.breeding;
   assert.equal(pendingBreeding.motherId, chickenId);
   assert.equal(pendingBreeding.fatherId, father.animalId);
@@ -316,6 +333,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(birth.livestock.animals.length, 4);
   assert.equal(birth.livestock.breeding, null);
   const chick = birth.livestock.animals[3];
+  assert.ok(chick.productionTrait >= 2 && chick.productionTrait <= 4);
   assert.equal(chick.motherId, chickenId);
   assert.equal(chick.fatherId, father.animalId);
   assert.equal(Date.parse(chick.matureAt) - Date.parse(birth.serverTime), 120_000);
@@ -452,4 +470,14 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(stored.inventory.bread, breadSale.bakery.breadCapacity + 1);
   assert.equal(stored.bakery.readyAt, null);
 
+  await pool.query('UPDATE starter_farms SET wheat = 1 WHERE player_uid = $1', [playerUid]);
+  const fedOffspring = (await submit('web', { ...feedChick, expectedRevision: stored.revision })).json();
+  const producingChick = fedOffspring.livestock.animals.find((animal) => animal.animalId === chick.animalId);
+  assert.equal(Date.parse(producingChick.productReadyAt) - Date.parse(fedOffspring.serverTime),
+    60_000 * (40 - chick.productionTrait) / 40);
+  await pool.query("UPDATE farm_animals SET product_ready_at = now() - interval '1 second' WHERE animal_id = $1",
+    [chick.animalId]);
+  const lateWater = await submit('android', { ...water, commandId: randomUUID(),
+    expectedRevision: fedOffspring.revision, animalId: chick.animalId });
+  assert.equal(lateWater.json().code, 'animal_product_ready');
 });
