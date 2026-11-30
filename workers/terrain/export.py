@@ -139,11 +139,13 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                 window = np.s_[row:row + CELLS_PER_CHUNK + 1, col:col + CELLS_PER_CHUNK + 1]
                 height_bytes = heights[window].astype("<f4").tobytes()
                 (output / filename).write_bytes(height_bytes)
+                tile_water = water[window] if water is not None else None
                 chunk = {"x": west_to_east, "y": north_to_south, "file": filename,
-                         "sha256": sha256(height_bytes).hexdigest()}
-                if water is not None:
+                         "sha256": sha256(height_bytes).hexdigest(),
+                         "overview": terrain_overview(heights[window], spacing, tile_water)}
+                if tile_water is not None:
                     water_filename = f"water-{west_to_east}-{north_to_south}.u8"
-                    water_bytes = water[window].tobytes()
+                    water_bytes = tile_water.tobytes()
                     (output / water_filename).write_bytes(water_bytes)
                     chunk["waterFile"] = water_filename
                     chunk["waterSha256"] = sha256(water_bytes).hexdigest()

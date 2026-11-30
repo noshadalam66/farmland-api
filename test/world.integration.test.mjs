@@ -108,6 +108,36 @@ test('world selection is private, bounded, and safe to retry', async (t) => {
   assert.equal(recovered.status, 'queued');
   assert.equal(recovered.failureCode, null);
   assert.equal((await request('same-account', selection)).statusCode, 409);
+
+  const cancel = (token, requestId) => app.inject({
+    method: 'POST', url: '/v1/world/cancel',
+    headers: { authorization: `Bearer ${token}` },
+    payload: { requestId },
+  });
+  assert.equal((await cancel('other-account', replacement.requestId)).statusCode, 404);
+  assert.equal((await cancel('same-account', selection.requestId)).statusCode, 409);
+  const { rows: [lease] } = await pool.query(
+    `UPDATE world_requests SET status = 'generating', lease_id = gen_random_uuid(),
+       lease_expires_at = statement_timestamp() + interval '5 minutes'
+     WHERE player_uid = $1 RETURNING lease_id`, [playerUid],
+  );
+  const cancelled = await Promise.all([
+    cancel('same-account', replacement.requestId),
+    cancel('same-account', replacement.requestId),
+  ]);
+  for (const response of cancelled) {
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().failureCode, 'terrain_cancelled');
+  }
+  assert.deepEqual(cancelled[0].json(), cancelled[1].json());
+  assert.equal((await pool.query('SELECT 1 FROM world_requests WHERE lease_id = $1', [lease.lease_id])).rowCount, 0);
+  const fresh = await request('same-account', {
+    ...selection, requestId: randomUUID(), replaceFailedRequestId: replacement.requestId,
+  });
+  assert.equal(fresh.statusCode, 201);
+  assert.equal(fresh.json().worldId, world.worldId);
+  assert.equal((await cancel('same-account', replacement.requestId)).statusCode, 409);
+
 });
 
 test('the terrain worker recovers an expired lease and serves the completed artifact to its owner', async (t) => {
@@ -284,6 +314,12 @@ test('a selected world serves real terrain to a second session of the same accou
   const manifest = response.json();
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
+  for (const tile of manifest.chunks) {
+    assert.ok(tile.overview.minElevationMeters >= manifest.overview.minElevationMeters);
+    assert.ok(tile.overview.maxElevationMeters <= manifest.overview.maxElevationMeters);
+    assert.ok(tile.overview.waterPercent >= 0 && tile.overview.waterPercent <= 100);
+  }
+  assert.ok(new Set(manifest.chunks.map((tile) => tile.overview.waterPercent)).size > 1);
   assert.equal(manifest.sideMeters, 2500);
   assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
   assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });

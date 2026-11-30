@@ -63,6 +63,17 @@ export class WorldStore {
     return artifact;
   }
 
+  async cancel(playerUid: string, requestId: string) {
+    const { rows: [world] } = await this.pool.query<WorldRequest>(
+      `UPDATE world_requests
+       SET status = 'failed', failure_code = 'terrain_cancelled', lease_id = NULL, lease_expires_at = NULL
+       WHERE player_uid = $1 AND request_id = $2 AND status IN ('queued', 'generating')
+       RETURNING ${worldColumns}`,
+      [playerUid, requestId],
+    );
+    return world ?? await this.load(playerUid);
+  }
+
   async replaceFailed(playerUid: string, selection: WorldSelection, failedRequestId: string) {
     const { rows: [world] } = await this.pool.query<WorldRequest>(
       `UPDATE world_requests
@@ -136,6 +147,19 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       }
     });
   }
+
+  api.post<{ Body: { requestId: string } }>('/world/cancel', {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['requestId'],
+      properties: { requestId: selectionSchema.properties.requestId },
+    } },
+  }, async (request, reply) => {
+    const world = await store.cancel(request.playerUid, request.body.requestId);
+    if (!world) return reply.code(404).send({ code: 'world_not_found' });
+    if (world.requestId === request.body.requestId.toLowerCase() && world.failureCode === 'terrain_cancelled')
+      return world;
+    return reply.code(409).send({ code: 'world_cannot_cancel', world });
+  });
 
   api.post<{ Body: WorldSubmission }>('/world', {
     schema: { body: selectionSchema },

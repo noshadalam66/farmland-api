@@ -101,3 +101,17 @@ and license text. `resolutionMeters` is optional and describes the nominal
 source resolution, which differs from the game mesh's sample spacing.
 The preview API and the generated world manifest expose the same configured
 metadata. Older catalogs and saved manifests continue to load.
+
+### Cancel an unfinished terrain request
+
+Send an authenticated `POST /v1/world/cancel` with the current `requestId`.
+Queued and generating requests can be cancelled and retried safely.
+Cancellation clears the worker lease. A worker already exporting discards
+its result when it can no longer publish against that lease. The same
+request can be cancelled again safely. A ready world or a newer request
+returns a conflict. Use a new request ID and `replaceFailedRequestId` to
+choose an area after cancellation.
+
+New terrain manifests also include elevation range, steep-land percentage,
+and water coverage by tile. These are sampled terrain statistics. Older
+manifests continue to use their world-wide elevation range for rendering.
