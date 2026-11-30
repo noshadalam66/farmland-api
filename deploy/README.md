@@ -52,3 +52,43 @@ matching region wins. South, north, and west edges are included, and the
 east edge is excluded. The selected elevation dataset must cover the full
 requested square. Restart the API and worker together after publishing catalog
 changes and allow queued terrain jobs to finish before changing their coverage.
+
+## Phase 8 acceptance and restore drill
+
+Use the release builds with the same API and Firebase project. Prepare one
+staging account with a ready world, some inventory, and a planted crop or
+active production timer. Pause writes from the test devices during the
+comparison. Set `FARM_API_ORIGIN`, `WEB_ORIGIN`, and three independently
+issued tokens for the same account as `FARMLAND_WEB_ID_TOKEN`,
+`FARMLAND_ANDROID_ID_TOKEN`, and `FARMLAND_IOS_ID_TOKEN`. Supply tokens
+through environment variables and keep them out of output and shell history.
+
+Run `node test/phase-eight-acceptance.mjs` from the API checkout. It reads
+state and checks terrain bytes separately for each session. Pair this
+with the installed-client playthrough in the client README.
+
+The API integration workflow applies the pinned database revision from
+scratch. Update that revision when an API change depends on a new migration.
+
+For an offline staging drill, stop the API and terrain worker and keep them
+stopped until the restore has been checked. With PostgreSQL client tools and
+the standard libpq connection environment set, point `TERRAIN_ROOT` at the
+terrain directory and run `deploy/backup-staging.sh NEW_BACKUP_DIRECTORY`.
+Keep the backup outside the terrain directory and use a restricted location.
+
+Use a fresh database, an unused terrain path, and a backup from a trusted
+operator. Point the libpq connection and `TERRAIN_ROOT` at those targets
+and run `deploy/restore-staging.sh BACKUP_DIRECTORY`. The script verifies
+the payload digests, restores PostgreSQL in one transaction, then installs
+the extracted terrain. If the run fails after the database restore, keep
+the API stopped and repeat with a new target. Assign the restored terrain
+to the service user before starting the stack against the restored targets.
+Run the same acceptance script against the restored stack and compare it
+with the source playthrough.
+
+### Google Cloud deployment
+
+The versioned [Terraform foundation](terraform/README.md) is included with
+the API for review. It provides staging, load-test, and production
+configuration. Cloud application and the installed-client acceptance
+remain separate deployment steps.
