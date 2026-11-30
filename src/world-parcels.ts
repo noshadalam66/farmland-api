@@ -11,6 +11,8 @@ type Parcel = {
   sideMeters: number;
   reserved: boolean;
   eligible: boolean;
+  nearestRoadMeters?: number | null;
+  nearestWaterSampleMeters?: number | null;
   overview: {
     minElevationMeters: number;
     maxElevationMeters: number;

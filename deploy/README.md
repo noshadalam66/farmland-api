@@ -129,3 +129,20 @@ terrain estimates, and ownership. Submit a `buy_world_parcel` command
 with the parcel code, revision, and command ID through the usual farm
 command endpoint. Ownership and the wallet debit commit together.
 Existing saved worlds without a parcel grid remain playable.
+
+### Road and water proximity
+
+A region may optionally include a `roads` object with a dataset path and
+versioned `sourceId`. Use a single georeferenced line layer. If attribution
+is available, add `geography.roads` with the same fields as
+`geography.water`. For the US pilots, download the U.S. Census Bureau's
+[TIGER/Line county roads](https://www2.census.gov/geo/tiger/TIGER2024/ROADS/)
+for San Francisco (06075) or Sacramento (06067). Extract the shapefile
+and its sidecars. For example, set `roads.source` to
+`roads/tl_2024_06075_roads.shp` and `roads.sourceId` to
+`TIGER2024/tl_2024_06075_roads`.
+
+New manifests report road distance from each parcel center up to 1 km
+where a road layer is configured. Water distance uses the nearest mapped
+water sample inside the world boundary. These measurements are straight-line
+estimates. They do not grant real-world access or affect parcel eligibility.
