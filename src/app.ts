@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { bakeryActions } from './bakery.js';
 import cors from '@fastify/cors';
 import Fastify from 'fastify';
@@ -66,7 +67,22 @@ const commandSchema = {
 export function createApp(services?: FarmServices, webOrigin?: string) {
   const app = Fastify({
     logger: true,
+    requestIdHeader: false,
+    genReqId: () => randomUUID(),
+    disableRequestLogging: true,
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
+  });
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('X-Request-Id', request.id);
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    request.log.info({
+      event: 'api_request',
+      method: request.method,
+      route: request.routeOptions.url ?? 'unmatched',
+      status: reply.statusCode,
+      durationMs: Math.round(reply.elapsedTime),
+    });
   });
   app.get('/healthz', async () => ({ status: 'ok' }));
   app.get('/readyz', async (_request, reply) => {
@@ -81,7 +97,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
   });
   if (!services) return app;
 
-  if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'] });
+  if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'], exposedHeaders: ['X-Request-Id'] });
 
   app.register(async (farmApi) => {
     farmApi.addHook('preHandler', async (request, reply) => {
@@ -99,11 +115,31 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview);
+    farmApi.post<{ Body: { event: 'farm_opened'; platform: 'web' | 'android' | 'ios' } }>('/analytics', {
+      bodyLimit: 256,
+      attachValidation: true,
+      schema: { body: {
+        type: 'object', additionalProperties: false, required: ['event', 'platform'],
+        properties: {
+          event: { const: 'farm_opened' },
+          platform: { enum: ['web', 'android', 'ios'] },
+        },
+      } },
+    }, async (request, reply) => {
+      if (request.validationError) return reply.code(400).send({ code: 'invalid_analytics_event' });
+      request.log.info({ event: 'opt_in_client_event', name: request.body.event, platform: request.body.platform });
+      return reply.code(204).send();
+    });
     farmApi.get('/farm', async (request) => services.store.load(request.playerUid));
     farmApi.post<{ Body: FarmCommand }>('/farm/commands', {
       schema: { body: commandSchema },
     }, async (request, reply) => {
       const result = await services.store.execute(request.playerUid, request.body);
+      request.log.info({
+        event: 'farm_command_response',
+        action: request.body.action,
+        outcome: result.ok ? 'success' : result.code,
+      });
       if (result.ok) return result.state;
       return reply.code(409).send({ code: result.code, state: result.state });
     });
