@@ -40,9 +40,11 @@ For multiple datasets, copy `terrain-regions.example.json` into the host
 dataset directory as `terrain-regions.json` and set
 `TERRAIN_REGION_CATALOG=/datasets/terrain-regions.json` in the staging env file.
 The API and worker read the same catalog from their shared read-only mount.
-Relative dataset paths are resolved from the catalog directory. The example
-references the existing San Francisco pilot data, which must be mounted
-separately. Leave the catalog variable unset to use the single-source settings.
+Relative dataset paths are resolved from the catalog directory. Prepare
+the San Francisco and Lake Natoma datasets using the
+[exporter guide](../workers/terrain/README.md), or remove entries whose
+data you have not installed. Leave the catalog variable unset to use the
+single-source settings.
 
 Each region declares the coordinates of eligible boundary centers and the
 elevation and optional water datasets. When bounds overlap, the first

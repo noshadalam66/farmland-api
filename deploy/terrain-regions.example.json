@@ -10,6 +10,16 @@
         "source": "water/tl_2024_06075_areawater.shp",
         "sourceId": "TIGER2024/tl_2024_06075_areawater"
       }
+    },
+    {
+      "id": "lake-natoma",
+      "bounds": { "south": 38.62, "west": -121.19, "north": 38.66, "east": -121.15 },
+      "source": "lake-natoma/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n39w122_20250520",
+      "water": {
+        "source": "lake-natoma/water/tl_2024_06067_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_06067_areawater"
+      }
     }
   ]
 }

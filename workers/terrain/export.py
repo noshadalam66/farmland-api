@@ -1,6 +1,7 @@
 """Export a bounded elevation raster into one-kilometer game terrain chunks."""
 
 import argparse
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -136,12 +137,16 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                 col = west_to_east * CELLS_PER_CHUNK
                 filename = f"height-{west_to_east}-{north_to_south}.f32"
                 window = np.s_[row:row + CELLS_PER_CHUNK + 1, col:col + CELLS_PER_CHUNK + 1]
-                heights[window].astype("<f4").tofile(output / filename)
-                chunk = {"x": west_to_east, "y": north_to_south, "file": filename}
+                height_bytes = heights[window].astype("<f4").tobytes()
+                (output / filename).write_bytes(height_bytes)
+                chunk = {"x": west_to_east, "y": north_to_south, "file": filename,
+                         "sha256": sha256(height_bytes).hexdigest()}
                 if water is not None:
                     water_filename = f"water-{west_to_east}-{north_to_south}.u8"
-                    water[window].tofile(output / water_filename)
+                    water_bytes = water[window].tobytes()
+                    (output / water_filename).write_bytes(water_bytes)
                     chunk["waterFile"] = water_filename
+                    chunk["waterSha256"] = sha256(water_bytes).hexdigest()
                 chunks.append(chunk)
 
         manifest = {

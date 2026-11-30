@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -191,11 +191,18 @@ test('a selected world serves real terrain to a second session of the same accou
     source: realSource, sourceId: 'USGS-3DEP',
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
+  const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
+    ? {
+        id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
+        source: process.env.TEST_TERRAIN_SECOND_SOURCE,
+        sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
+        water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },
+      } : null;
   const east = {
     ...west, id: 'east', sourceId: 'USGS-3DEP/east-fixture',
     bounds: { ...west.bounds, west: -122.493, east: -122.47 },
   };
-  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east] }));
+  await writeFile(catalog, JSON.stringify({ version: 1, regions: lake ? [west, east, lake] : [west, east] }));
   const config = { root, ...await readTerrainSourceConfig({
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
@@ -228,13 +235,20 @@ test('a selected world serves real terrain to a second session of the same accou
     method: 'POST', url: '/v1/world/preview', payload,
     headers: token ? { authorization: `Bearer ${token}` } : {},
   });
-  const supported = { latitude: 37.7598, longitude: -122.499, areaKm2: 9, sideMeters: 2500 };
+  const useLake = process.env.TEST_TERRAIN_PILOT === 'lake-natoma';
+  assert.ok(!useLake || lake, 'Set both second-region datasets to test Lake Natoma.');
+  const expectedRegion = useLake ? lake : west;
+  const supported = {
+    latitude: useLake ? 38.644 : 37.7598,
+    longitude: useLake ? -121.18 : -122.499,
+    areaKm2: 9, sideMeters: 2500,
+  };
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
   const previewed = await preview(supported);
   assert.equal(previewed.statusCode, 200);
-  assert.equal(previewed.json().sourceId, west.sourceId);
-  assert.equal(previewed.json().waterSourceId, west.water.sourceId);
+  assert.equal(previewed.json().sourceId, expectedRegion.sourceId);
+  assert.equal(previewed.json().waterSourceId, expectedRegion.water.sourceId);
   const easternPreview = await preview({ latitude: 37.7598, longitude: -122.487, areaKm2: 1 });
   assert.equal(easternPreview.statusCode, 200);
   assert.equal(easternPreview.json().sourceId, east.sourceId);
@@ -270,17 +284,19 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.deepEqual(manifest.overview, previewed.json().overview);
   assert.ok(manifest.starterSite);
   assert.deepEqual(manifest.starterSite, previewed.json().starterSite);
-  assert.equal(manifest.sourceId, 'USGS-3DEP');
-  assert.equal(manifest.waterMask.sourceId, 'Census-TIGER-2024');
+  assert.equal(manifest.sourceId, expectedRegion.sourceId);
+  assert.equal(manifest.waterMask.sourceId, expectedRegion.water.sourceId);
 
   const heights = new Set();
   const waterValues = new Set();
-  for (const { file, waterFile } of manifest.chunks) {
+  for (const { file, waterFile, sha256, waterSha256 } of manifest.chunks) {
     const [height, water] = await Promise.all([terrain(file), terrain(waterFile)]);
     assert.equal(height.statusCode, 200);
     assert.equal(water.statusCode, 200);
     assert.equal(height.rawPayload.length, 33 * 33 * 4);
     assert.equal(water.rawPayload.length, 33 * 33);
+    assert.equal(createHash('sha256').update(height.rawPayload).digest('hex'), sha256);
+    assert.equal(createHash('sha256').update(water.rawPayload).digest('hex'), waterSha256);
     for (let i = 0; i < height.rawPayload.length; i += 4) {
       const value = height.rawPayload.readFloatLE(i);
       assert.ok(Number.isFinite(value));
