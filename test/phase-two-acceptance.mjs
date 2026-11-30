@@ -1,9 +1,16 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const { FARM_API_ORIGIN, FARMLAND_ID_TOKEN, FARMLAND_TERRAIN_PACKAGE } = process.env;
+const pilot = process.env.FARMLAND_TERRAIN_PILOT ?? 'san-francisco';
+const centers = new Map([
+  ['san-francisco', { latitude: 37.7598, longitude: -122.499 }],
+  ['lake-natoma', { latitude: 38.644, longitude: -121.18 }],
+]);
+assert.ok(centers.has(pilot), 'Choose san-francisco or lake-natoma for FARMLAND_TERRAIN_PILOT.');
 const origin = new URL(FARM_API_ORIGIN);
 const loopback = ['localhost', '127.0.0.1'].includes(origin.hostname);
 assert.ok(origin.protocol === 'https:' || (loopback && origin.protocol === 'http:'));
@@ -30,8 +37,7 @@ for (let attempt = 0; attempt < 60; attempt++) {
 }
 assert.equal(world?.status, 'ready');
 assert.equal(world.areaKm2, 9);
-assert.equal(world.latitude, 37.7598);
-assert.equal(world.longitude, -122.499);
+assert.deepEqual({ latitude: world.latitude, longitude: world.longitude }, centers.get(pilot));
 
 const manifest = await (await get('/terrain/manifest.json')).text();
 const data = JSON.parse(manifest);
@@ -44,7 +50,7 @@ assert.equal(data.samplesPerChunkAxis, 33);
 assert.equal(data.waterMask.encoding, 'uint8');
 
 const files = new Map([['manifest.json', manifest]]);
-for (const { x, y, file, waterFile } of data.chunks) {
+for (const { x, y, file, waterFile, sha256, waterSha256 } of data.chunks) {
   assert.ok(Number.isInteger(x) && x >= 0 && x < 3);
   assert.ok(Number.isInteger(y) && y >= 0 && y < 3);
   assert.equal(file, `height-${x}-${y}.f32`);
@@ -55,6 +61,8 @@ for (const { x, y, file, waterFile } of data.chunks) {
   );
   assert.equal(height.length, 33 * 33 * 4);
   assert.equal(water.length, 33 * 33);
+  assert.equal(createHash('sha256').update(height).digest('hex'), sha256, file);
+  assert.equal(createHash('sha256').update(water).digest('hex'), waterSha256, waterFile);
   for (let i = 0; i < height.length; i += 4) assert.ok(Number.isFinite(height.readFloatLE(i)));
   assert.ok(water.every((value) => value === 0 || value === 1));
   files.set(file, height);

@@ -202,3 +202,31 @@ sampled slope and relief must stay within the 12% grade limit. The preview
 and manifest carry the same projected site and its highest sampled
 elevation. If no site can be verified, the terrain can still be generated
 and inspected. Existing terrain packages remain valid without a site.
+
+### Lake Natoma pilot
+
+For the second entry in the [staging catalog](../../deploy/terrain-regions.example.json),
+prepare a cropped USGS 3DEP 1/3 arc-second raster and the Census TIGER/Line
+2024 Sacramento County Area Water polygons (FIPS 06067). Run these commands
+inside the host dataset directory.
+
+```sh
+mkdir -p lake-natoma/water
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=30 gdal_translate \
+  -projwin -121.21 38.68 -121.13 38.60 -co COMPRESS=DEFLATE \
+  /vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n39w122/USGS_13_n39w122_20250520.tif \
+  lake-natoma/elevation.tif
+curl -fL https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER/tl_2024_06067_areawater.zip \
+  -o lake-natoma/water.zip
+unzip lake-natoma/water.zip -d lake-natoma/water
+```
+
+Select latitude `38.644`, longitude `-121.18` and 9 km² for the staging
+acceptance account. To run the same API and worker integration scenario locally,
+set `TEST_TERRAIN_PILOT=lake-natoma`, `TEST_TERRAIN_SECOND_SOURCE`, and
+`TEST_TERRAIN_SECOND_WATER_SOURCE` alongside the San Francisco fixture settings.
+The staging download script uses `FARMLAND_TERRAIN_PILOT=lake-natoma`.
+
+New terrain manifests carry SHA-256 digests for each elevation and water
+file. The Unity client checks them before creating meshes. Saved worlds
+generated before checksums were introduced can still load.
