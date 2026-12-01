@@ -10,6 +10,11 @@ type TerrainGeography = {
   water?: DatasetDetails;
   roads?: DatasetDetails;
   landCover?: DatasetDetails;
+  climate?: {
+    sourceId: string; station: string; period: string;
+    annualMeanCelsius: number; annualPrecipitationMm: number;
+  };
+  soil?: { sourceId: string; description: string; referenceLatitude: number; referenceLongitude: number };
 };
 
 export type TerrainSource = {
@@ -58,6 +63,31 @@ function datasetDetails(value: unknown): DatasetDetails {
     attribution: text(value.attribution, 'attribution'),
     license: text(value.license, 'license'),
     resolutionMeters,
+  };
+}
+
+function climateProfile(value: unknown): TerrainGeography['climate'] {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw new Error('Invalid climate profile.');
+  const precipitation = coordinate(value.annualPrecipitationMm, 20000, 'annualPrecipitationMm');
+  if (precipitation < 0) throw new Error('Annual precipitation must be nonnegative.');
+  return {
+    sourceId: text(value.sourceId, 'climate.sourceId'),
+    station: text(value.station, 'climate.station'),
+    period: text(value.period, 'climate.period'),
+    annualMeanCelsius: coordinate(value.annualMeanCelsius, 100, 'annualMeanCelsius'),
+    annualPrecipitationMm: precipitation,
+  };
+}
+
+function soilProfile(value: unknown): TerrainGeography['soil'] {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw new Error('Invalid soil profile.');
+  return {
+    sourceId: text(value.sourceId, 'soil.sourceId'),
+    description: text(value.description, 'soil.description'),
+    referenceLatitude: coordinate(value.referenceLatitude, 90, 'soil.referenceLatitude'),
+    referenceLongitude: coordinate(value.referenceLongitude, 180, 'soil.referenceLongitude'),
   };
 }
 
@@ -113,6 +143,8 @@ async function parseRegion(value: unknown, folder: string): Promise<TerrainRegio
     geography = {
       regionId: id,
       label: text(metadata.label, 'label'),
+      climate: climateProfile(metadata.climate),
+      soil: soilProfile(metadata.soil),
       elevation: datasetDetails(metadata.elevation),
       water: metadata.water === undefined ? undefined : datasetDetails(metadata.water),
       roads: metadata.roads === undefined ? undefined : datasetDetails(metadata.roads),
