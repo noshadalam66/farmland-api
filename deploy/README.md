@@ -177,3 +177,21 @@ identifiers and values.
 
 Sources: [NOAA station normals](https://www.ncei.noaa.gov/data/normals-annualseasonal/1991-2020/access/)
 and [USDA NRCS Soil Data Access](https://sdmdataaccess.sc.egov.usda.gov/).
+
+### Parcel-level soil map units
+
+To prepare USDA soil polygons independently of world generation, run the
+following from the API checkout. Use a dated filename or release in the
+source identifier so changes to the input remain traceable.
+
+```sh
+python3 workers/terrain/prepare_ssurgo.py sf-soil.geojson -122.53 37.73 -122.46 37.79
+python3 workers/terrain/prepare_ssurgo.py lake-soil.geojson -121.21 38.60 -121.13 38.68
+```
+
+Put the file in the catalog dataset directory. Configure `parcelSoil.source`
+with its relative path and `parcelSoil.sourceId` with the versioned dataset
+identifier. The exporter stores the USDA map-unit key and name at the
+parcel center alongside the source identifier. Conflicting or uncovered
+centers are reported as unknown. Saved worlds retain their generated
+results. Soil eligibility and gameplay effects are outside this lookup.

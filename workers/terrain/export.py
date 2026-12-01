@@ -187,7 +187,41 @@ def summarize_land_cover(source, source_id, local, edge, samples):
     }
 
 
-def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None, road_source=None, road_source_id=None, land_cover_source=None, land_cover_source_id=None):
+def add_parcel_soils(parcels, source, source_id, local):
+    dataset = gdal.OpenEx(str(source), gdal.OF_VECTOR)
+    if dataset is None or dataset.GetLayerCount() != 1:
+        raise ValueError("Supply a single soil polygon layer.")
+    layer = dataset.GetLayer()
+    source_crs = layer.GetSpatialRef()
+    if source_crs is None or ogr.GT_Flatten(layer.GetGeomType()) not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
+        raise ValueError("Soil data must contain georeferenced polygons.")
+    if any(layer.GetLayerDefn().GetFieldIndex(name) < 0 for name in ("mukey", "muname")):
+        raise ValueError("Soil data must provide mukey and muname.")
+    source_crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    to_source = osr.CoordinateTransformation(local, source_crs)
+
+    for parcel in parcels:
+        point = ogr.Geometry(ogr.wkbPoint)
+        point.AddPoint_2D(parcel["westMeters"] + parcel["sideMeters"] / 2,
+                          parcel["northMeters"] - parcel["sideMeters"] / 2)
+        if point.Transform(to_source) != ogr.OGRERR_NONE:
+            raise ValueError("Could not reproject parcel centers to the soil layer.")
+        layer.SetSpatialFilter(point)
+        matching = set()
+        for feature in layer:
+            shape = feature.GetGeometryRef()
+            if shape is not None and shape.Intersects(point):
+                key, name = feature.GetField("mukey"), feature.GetField("muname")
+                if key is not None and name:
+                    matching.add((str(key), str(name)))
+
+        parcel["soil"] = None
+        if len(matching) == 1:
+            key, name = next(iter(matching))
+            parcel["soil"] = {"sourceId": source_id, "mapUnitId": key, "mapUnitName": name}
+
+
+def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None, road_source=None, road_source_id=None, land_cover_source=None, land_cover_source_id=None, parcel_soil_source=None, parcel_soil_source_id=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
     if not source_id.strip():
@@ -244,6 +278,10 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                 "starterSite": starter_site, "previewGrid": preview_grid, **({"landCover": land_cover} if land_cover is not None else {}), **({"geography": geography} if geography is not None else {})}
 
     parcels = parcel_grid(heights, spacing, water, starter_site)
+    if (parcel_soil_source is None) != (parcel_soil_source_id is None):
+        raise ValueError("Supply both a parcel soil layer and its identifier.")
+    if parcel_soil_source is not None:
+        add_parcel_soils(parcels, parcel_soil_source, parcel_soil_source_id, local)
     if road_source is not None:
         add_road_distances(parcels, road_source, local, extent)
 
@@ -320,6 +358,8 @@ def main():
     parser.add_argument("--road-source-id")
     parser.add_argument("--land-cover-source", type=Path)
     parser.add_argument("--land-cover-source-id")
+    parser.add_argument("--parcel-soil-source", type=Path)
+    parser.add_argument("--parcel-soil-source-id")
     args = parser.parse_args()
     if args.preview == (args.output is not None):
         parser.error("Supply either an output directory or --preview.")
@@ -328,6 +368,7 @@ def main():
             args.source, args.source_id, args.latitude, args.longitude, args.area_km2,
             args.output, args.water_source, args.water_source_id, args.side_meters, args.geography_json,
             args.road_source, args.road_source_id, args.land_cover_source, args.land_cover_source_id,
+            args.parcel_soil_source, args.parcel_soil_source_id,
         )
         if args.preview:
             print(json.dumps(result))

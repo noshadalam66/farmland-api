@@ -221,17 +221,20 @@ test('a selected world serves real terrain to a second session of the same accou
   ));
   const geography = sfExample.geography;
   const readLandCover = (source) => source ? { source, sourceId: 'ESA-WorldCover-2021-v200' } : undefined;
+  const readSoils = (source) => source ? { source, sourceId: 'USDA-NRCS-SSURGO/test-cutout' } : undefined;
   const readRoads = (source) => source ? { source, sourceId: 'Census-TIGER-2024-roads' } : undefined;
   const west = {
     id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
     source: realSource, sourceId: 'USGS-3DEP', geography,
     roads: readRoads(process.env.TEST_TERRAIN_ROADS_SOURCE),
+    parcelSoil: readSoils(process.env.TEST_TERRAIN_PARCEL_SOIL),
     landCover: readLandCover(process.env.TEST_TERRAIN_LAND_COVER),
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
   const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
     ? {
         roads: readRoads(process.env.TEST_TERRAIN_SECOND_ROADS_SOURCE),
+        parcelSoil: readSoils(process.env.TEST_TERRAIN_SECOND_PARCEL_SOIL),
         landCover: readLandCover(process.env.TEST_TERRAIN_SECOND_LAND_COVER),
         id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
         geography: lakeExample.geography,
@@ -392,6 +395,15 @@ test('a selected world serves real terrain to a second session of the same accou
   const waterDistances = land.parcels.map((parcel) => parcel.nearestWaterSampleMeters);
   assert.ok(waterDistances.every((distance) => Number.isFinite(distance) && distance >= 0));
   assert.ok(new Set(waterDistances).size > 1);
+  if (expectedRegion.parcelSoil) {
+    const mapped = land.parcels.filter(({ soil }) => soil);
+    assert.ok(mapped.length > 0);
+    assert.ok(new Set(mapped.map(({ soil }) => soil.mapUnitId)).size > 1);
+    assert.ok(mapped.every(({ soil }) => soil.sourceId === expectedRegion.parcelSoil.sourceId && soil.mapUnitName));
+    assert.deepEqual(land.parcels.map(({ soil }) => soil), manifest.parcels.map(({ soil }) => soil));
+  } else {
+    assert.ok(land.parcels.every(({ soil }) => soil === undefined));
+  }
   const available = land.parcels.find((parcel) => parcel.eligible);
   assert.ok(available, 'Pilot world should have a dry expansion parcel.');
   const command = (revision, action, parcelCode) =>

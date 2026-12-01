@@ -11,6 +11,7 @@ type Parcel = {
   sideMeters: number;
   reserved: boolean;
   eligible: boolean;
+  soil?: { sourceId: string; mapUnitId: string; mapUnitName: string } | null;
   nearestRoadMeters?: number | null;
   nearestWaterSampleMeters?: number | null;
   overview: {
