@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -216,11 +216,10 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
-  const geography = {
-    label: 'San Francisco pilot',
-    elevation: { attribution: 'USGS 3DEP', license: 'U.S. public domain', resolutionMeters: 10 },
-    water: { attribution: 'Census TIGER/Line', license: 'U.S. public domain' },
-  };
+  const { regions: [sfExample, lakeExample] } = JSON.parse(await readFile(
+    new URL('../deploy/terrain-regions.example.json', import.meta.url), 'utf8',
+  ));
+  const geography = sfExample.geography;
   const readLandCover = (source) => source ? { source, sourceId: 'ESA-WorldCover-2021-v200' } : undefined;
   const readRoads = (source) => source ? { source, sourceId: 'Census-TIGER-2024-roads' } : undefined;
   const west = {
@@ -235,7 +234,7 @@ test('a selected world serves real terrain to a second session of the same accou
         roads: readRoads(process.env.TEST_TERRAIN_SECOND_ROADS_SOURCE),
         landCover: readLandCover(process.env.TEST_TERRAIN_SECOND_LAND_COVER),
         id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
-        geography: { ...geography, label: 'Lake Natoma pilot' },
+        geography: lakeExample.geography,
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
         sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
         water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },

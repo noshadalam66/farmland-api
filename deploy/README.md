@@ -163,3 +163,17 @@ resampling. Unknown and missing codes lower coverage without being counted
 as land. The class percentages describe shares of grid samples. Coverage
 describes how many samples were classified. Terrain eligibility continues
 to use elevation and the separate surface-water layer.
+
+### Pilot climate and soil reference profiles
+
+A region may include a `geography.climate` profile from a nearby station
+and a `geography.soil` reference with a source ID and coordinates. The example
+catalog includes 1991–2020 annual temperature and precipitation normals
+for the two pilots. The pilot soil descriptions are lookup results at the
+reference coordinates. They describe the mapped unit at that reference
+point. Parcel-specific soil properties and irrigation decisions require
+separate inputs. The terrain preview and manifest retain the same source
+identifiers and values.
+
+Sources: [NOAA station normals](https://www.ncei.noaa.gov/data/normals-annualseasonal/1991-2020/access/)
+and [USDA NRCS Soil Data Access](https://sdmdataaccess.sc.egov.usda.gov/).
