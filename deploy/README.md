@@ -195,3 +195,33 @@ identifier. The exporter stores the USDA map-unit key and name at the
 parcel center alongside the source identifier. Conflicting or uncovered
 centers are reported as unknown. Saved worlds retain their generated
 results. Soil eligibility and gameplay effects are outside this lookup.
+
+### Sacramento River pilot and region picker
+
+To prepare the third pilot entry, run the following from the host dataset
+directory after preparing Lake Natoma. Run the last command from the same
+directory, with `API_CHECKOUT` pointing to the API source checkout.
+
+```sh
+mkdir -p sacramento-river/yolo
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -121.55 38.59 -121.46 38.51 -co COMPRESS=DEFLATE \
+  /vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n39w122/USGS_13_n39w122_20250520.tif \
+  sacramento-river/elevation.tif
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -121.55 38.59 -121.46 38.51 -co COMPRESS=DEFLATE \
+  /vsicurl/https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N36W123_Map.tif \
+  sacramento-river/land-cover.tif
+curl -fL https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER/tl_2024_06113_areawater.zip \
+  -o sacramento-river/yolo/water.zip
+unzip sacramento-river/yolo/water.zip -d sacramento-river/yolo
+ogr2ogr -nln water sacramento-river/water.gpkg lake-natoma/water/tl_2024_06067_areawater.shp
+ogr2ogr -update -append -nln water sacramento-river/water.gpkg sacramento-river/yolo/tl_2024_06113_areawater.shp
+python3 "$API_CHECKOUT/workers/terrain/prepare_ssurgo.py" sacramento-river/soil.geojson -121.55 38.51 -121.46 38.59
+```
+
+The region picker uses the authenticated `GET /v1/world/regions` listing.
+A catalog entry can declare a `center` with latitude and longitude.
+Otherwise the bounds midpoint is used. Preview the requested footprint to
+confirm coverage. A single-source deployment can continue using manual
+coordinates.

@@ -10,7 +10,7 @@ import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
 import { WorldStore } from '../dist/world.js';
 import { createTerrainPreview } from '../dist/terrain-preview.js';
-import { readTerrainSourceConfig } from '../dist/terrain-sources.js';
+import { readTerrainSourceConfig, terrainRegionOptions } from '../dist/terrain-sources.js';
 import { processTerrainJob } from '../dist/terrain-job.js';
 
 test('world selection is private, bounded, and safe to retry', async (t) => {
@@ -216,7 +216,7 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
-  const { regions: [sfExample, lakeExample] } = JSON.parse(await readFile(
+  const { regions: [sfExample, lakeExample, riverExample] } = JSON.parse(await readFile(
     new URL('../deploy/terrain-regions.example.json', import.meta.url), 'utf8',
   ));
   const geography = sfExample.geography;
@@ -224,7 +224,7 @@ test('a selected world serves real terrain to a second session of the same accou
   const readSoils = (source) => source ? { source, sourceId: 'USDA-NRCS-SSURGO/test-cutout' } : undefined;
   const readRoads = (source) => source ? { source, sourceId: 'Census-TIGER-2024-roads' } : undefined;
   const west = {
-    id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
+    id: 'west', center: sfExample.center, bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
     source: realSource, sourceId: 'USGS-3DEP', geography,
     roads: readRoads(process.env.TEST_TERRAIN_ROADS_SOURCE),
     parcelSoil: readSoils(process.env.TEST_TERRAIN_PARCEL_SOIL),
@@ -236,17 +236,25 @@ test('a selected world serves real terrain to a second session of the same accou
         roads: readRoads(process.env.TEST_TERRAIN_SECOND_ROADS_SOURCE),
         parcelSoil: readSoils(process.env.TEST_TERRAIN_SECOND_PARCEL_SOIL),
         landCover: readLandCover(process.env.TEST_TERRAIN_SECOND_LAND_COVER),
-        id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
+        center: lakeExample.center, id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
         geography: lakeExample.geography,
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
         sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
         water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },
       } : null;
   const east = {
-    ...west, id: 'east', sourceId: 'USGS-3DEP/east-fixture',
+    ...west, id: 'east', center: { latitude: 37.7598, longitude: -122.487 }, sourceId: 'USGS-3DEP/east-fixture',
     bounds: { ...west.bounds, west: -122.493, east: -122.47 },
   };
-  await writeFile(catalog, JSON.stringify({ version: 1, regions: lake ? [west, east, lake] : [west, east] }));
+  const riverRoot = process.env.TEST_TERRAIN_RIVER_ROOT;
+  const river = riverRoot ? {
+    ...riverExample,
+    source: join(riverRoot, 'elevation.tif'),
+    water: { ...riverExample.water, source: join(riverRoot, 'water.gpkg') },
+    landCover: { ...riverExample.landCover, source: join(riverRoot, 'land-cover.tif') },
+    parcelSoil: { ...riverExample.parcelSoil, source: join(riverRoot, 'soil.geojson') },
+  } : null;
+  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east, lake, river].filter(Boolean) }));
   const config = { root, ...await readTerrainSourceConfig({
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
@@ -255,6 +263,7 @@ test('a selected world serves real terrain to a second session of the same accou
     worldStore: new WorldStore(pool),
     terrainRoot: root,
     terrainPreview: createTerrainPreview(config),
+    terrainRegions: terrainRegionOptions(config),
     verifyToken: async (token) => ({ uid: token === 'other-account' ? randomUUID() : uid }),
   });
   t.after(async () => {
@@ -280,14 +289,14 @@ test('a selected world serves real terrain to a second session of the same accou
     method: 'POST', url: '/v1/world/preview', payload,
     headers: token ? { authorization: `Bearer ${token}` } : {},
   });
-  const useLake = process.env.TEST_TERRAIN_PILOT === 'lake-natoma';
-  assert.ok(!useLake || lake, 'Set both second-region datasets to test Lake Natoma.');
-  const expectedRegion = useLake ? lake : west;
-  const supported = {
-    latitude: useLake ? 38.644 : 37.7598,
-    longitude: useLake ? -121.18 : -122.499,
-    areaKm2: 9, sideMeters: 2500,
-  };
+  const pilot = process.env.TEST_TERRAIN_PILOT ?? 'san-francisco';
+  const expectedRegion = { 'san-francisco': west, 'lake-natoma': lake, 'sacramento-river': river }[pilot];
+  assert.ok(expectedRegion, 'Configure datasets for the selected pilot.');
+  const supported = { ...expectedRegion.center, areaKm2: 9, sideMeters: 2500 };
+  const regions = (await get('/v1/world/regions')).json().regions;
+  assert.deepEqual(regions.find((entry) => entry.id === expectedRegion.id), {
+    id: expectedRegion.id, label: expectedRegion.geography.label, center: expectedRegion.center,
+  });
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
   const previewed = await preview(supported);
