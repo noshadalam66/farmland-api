@@ -1,3 +1,4 @@
+import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
@@ -26,6 +27,8 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
+  terrainLinks: process.env.TERRAIN_SIGNING_KEY
+    ? createTerrainLinks(Buffer.from(process.env.TERRAIN_SIGNING_KEY, 'base64url')) : undefined,
   terrainPreview,
   terrainRegions: sources ? terrainRegionOptions(sources) : [],
   checkReady: async () => {

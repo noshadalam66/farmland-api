@@ -1,3 +1,4 @@
+import { createTerrainLinks } from '../dist/terrain-links.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -258,10 +259,12 @@ test('a selected world serves real terrain to a second session of the same accou
   const config = { root, ...await readTerrainSourceConfig({
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
+  let now = Date.now();
   const app = createApp({
     store: new FarmStore(pool, root),
     worldStore: new WorldStore(pool),
     terrainRoot: root,
+    terrainLinks: createTerrainLinks(Buffer.alloc(32, 5), () => now),
     terrainPreview: createTerrainPreview(config),
     terrainRegions: terrainRegionOptions(config),
     verifyToken: async (token) => ({ uid: token === 'other-account' ? randomUUID() : uid }),
@@ -330,6 +333,21 @@ test('a selected world serves real terrain to a second session of the same accou
   const response = await terrain('manifest.json');
   assert.equal(response.statusCode, 200);
   const manifest = response.json();
+  const issue = await get('/v1/world/terrain-links');
+  assert.equal(issue.statusCode, 200);
+  assert.equal((await get('/v1/world/terrain-links', 'other-account')).statusCode, 404);
+  const { assets, expiresInSeconds } = issue.json();
+  const signedManifest = await app.inject({ url: assets['manifest.json'] });
+  assert.equal(signedManifest.statusCode, 200);
+  assert.equal(signedManifest.headers['cache-control'], 'no-store');
+  assert.deepEqual(signedManifest.rawPayload, response.rawPayload);
+  const ticket = assets['manifest.json'];
+  const tampered = ticket.slice(0, -1) + (ticket.endsWith('A') ? 'B' : 'A');
+  assert.equal((await app.inject({ url: tampered })).statusCode, 404);
+  now += expiresInSeconds * 1000;
+  assert.equal((await app.inject({ url: ticket })).statusCode, 404);
+  assert.equal((await terrain('manifest.json')).statusCode, 200);
+
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
   for (const tile of manifest.chunks) {

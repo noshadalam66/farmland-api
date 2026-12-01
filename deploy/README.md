@@ -225,3 +225,19 @@ A catalog entry can declare a `center` with latitude and longitude.
 Otherwise the bounds midpoint is used. Preview the requested footprint to
 confirm coverage. A single-source deployment can continue using manual
 coordinates.
+
+### Signed terrain downloads
+
+Set `TERRAIN_SIGNING_KEY` to at least 32 cryptographically random bytes
+encoded as base64url. Keep the value in the server's secret configuration
+and use the same value across API replicas. With the key enabled, an
+authenticated account can request `/v1/world/terrain-links` for its ready
+world. Each link grants access to one asset for 120 seconds and carries
+no account credentials. Treat issued links as credentials and omit their
+paths from infrastructure access logs. Rotating the key invalidates
+previously issued links.
+
+Links stream through the API from the existing terrain directory. The
+normal authenticated file route is available if the signer is disabled
+or a link expires. The endpoint uses `Cache-Control: no-store`. Live
+storage/CDN delivery requires a separate deployment integration.

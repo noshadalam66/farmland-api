@@ -1,3 +1,4 @@
+import { registerTerrainDownload, type TerrainLinks } from './terrain-links.js';
 import { randomUUID } from 'node:crypto';
 import { bakeryActions } from './bakery.js';
 import cors from '@fastify/cors';
@@ -19,6 +20,7 @@ type FarmServices = {
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
   terrainRoot?: string;
+  terrainLinks?: TerrainLinks;
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
@@ -73,6 +75,7 @@ const commandSchema = {
 export function createApp(services?: FarmServices, webOrigin?: string) {
   const app = Fastify({
     logger: true,
+    routerOptions: { maxParamLength: 204 },
     requestIdHeader: false,
     genReqId: () => randomUUID(),
     disableRequestLogging: true,
@@ -105,6 +108,9 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
 
   if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'], exposedHeaders: ['X-Request-Id'] });
 
+  if (services.terrainRoot && services.terrainLinks)
+    registerTerrainDownload(app, services.terrainRoot, services.terrainLinks);
+
   app.register(async (farmApi) => {
     farmApi.addHook('preHandler', async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
@@ -121,7 +127,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));
-    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview);
+    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks);
     farmApi.post<{ Body: { event: 'farm_opened'; platform: 'web' | 'android' | 'ios' } }>('/analytics', {
       bodyLimit: 256,
       attachValidation: true,
