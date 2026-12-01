@@ -90,6 +90,7 @@ def parcel_grid(heights, spacing, water, starter_site):
     cells = heights.shape[0] - 1
     width = cells // 4
     extent = cells * spacing
+    wet_rows, wet_columns = np.nonzero(water) if water is not None else (None, None)
     for y in range(4):
         for x in range(4):
             row, col = y * width, x * width
@@ -106,12 +107,87 @@ def parcel_grid(heights, spacing, water, starter_site):
                 reserved = east_offset <= radius and north_offset <= radius
             eligible = (not reserved and starter_site is not None and overview["waterPercent"] == 0
                         and overview["steepLandPercent"] is not None and overview["steepLandPercent"] <= 20)
-            parcels.append({"code": f"{x}-{y}", "westMeters": west, "northMeters": north,
-                            "sideMeters": side, "reserved": reserved, "eligible": eligible, "overview": overview})
+            parcel = {"code": f"{x}-{y}", "westMeters": west, "northMeters": north,
+                      "sideMeters": side, "reserved": reserved, "eligible": eligible, "overview": overview}
+            if wet_rows is not None:
+                distances = np.hypot(wet_rows - (row + width / 2), wet_columns - (col + width / 2))
+                parcel["nearestWaterSampleMeters"] = round(float(distances.min()) * spacing, 1) if distances.size else None
+            parcels.append(parcel)
     return parcels
 
 
-def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None):
+ROAD_SEARCH_METERS = 1000
+
+
+def add_road_distances(parcels, source, local, extent):
+    dataset = gdal.OpenEx(str(source), gdal.OF_VECTOR)
+    if dataset is None or dataset.GetLayerCount() != 1:
+        raise ValueError("Supply a single road line layer.")
+    layer = dataset.GetLayer()
+    source_crs = layer.GetSpatialRef()
+    if source_crs is None or ogr.GT_Flatten(layer.GetGeomType()) not in (ogr.wkbLineString, ogr.wkbMultiLineString):
+        raise ValueError("Road data must contain georeferenced lines.")
+    source_crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    to_source = osr.CoordinateTransformation(local, source_crs)
+    to_local = osr.CoordinateTransformation(source_crs, local)
+    buffer = extent / 2 + ROAD_SEARCH_METERS
+    bounds = to_source.TransformBounds(-buffer, -buffer, buffer, buffer, 21)
+    layer.SetSpatialFilterRect(*bounds)
+
+    points = []
+    for parcel in parcels:
+        point = ogr.Geometry(ogr.wkbPoint)
+        point.AddPoint_2D(parcel["westMeters"] + parcel["sideMeters"] / 2,
+                          parcel["northMeters"] - parcel["sideMeters"] / 2)
+        points.append(point)
+        parcel["nearestRoadMeters"] = None
+
+    for feature in layer:
+        geometry = feature.GetGeometryRef()
+        if geometry is None or geometry.IsEmpty():
+            continue
+        if geometry.Transform(to_local) != ogr.OGRERR_NONE:
+            raise ValueError("Could not reproject road data.")
+        for parcel, point in zip(parcels, points):
+            distance = geometry.Distance(point)
+            if distance < 0:
+                raise ValueError("Could not measure road distance.")
+            nearest = parcel["nearestRoadMeters"]
+            if distance <= ROAD_SEARCH_METERS and (nearest is None or distance < nearest):
+                parcel["nearestRoadMeters"] = round(distance, 1)
+
+
+WORLDCOVER_CLASSES = {
+    10: "Tree cover", 20: "Shrubland", 30: "Grassland", 40: "Cropland",
+    50: "Built-up", 60: "Bare or sparse vegetation", 70: "Snow and ice",
+    80: "Permanent water", 90: "Herbaceous wetland", 95: "Mangroves", 100: "Moss and lichen",
+}
+
+
+def summarize_land_cover(source, source_id, local, edge, samples):
+    raster = gdal.Open(str(source))
+    if raster.RasterCount != 1 or raster.GetSpatialRef() is None:
+        raise ValueError("Supply a georeferenced ESA WorldCover raster.")
+    grid = gdal.Warp(
+        "", raster, format="MEM", dstSRS=local.ExportToWkt(),
+        outputBounds=(-edge, -edge, edge, edge), width=samples, height=samples,
+        outputType=gdal.GDT_Int32, dstNodata=0, resampleAlg="near",
+    )
+    cells = grid.GetRasterBand(1).ReadAsArray()
+    values, counts = np.unique(cells, return_counts=True)
+    known = [(int(code), int(count)) for code, count in zip(values, counts) if code in WORLDCOVER_CLASSES]
+    known.sort(key=lambda entry: (-entry[1], entry[0]))
+    return {
+        "sourceId": source_id,
+        "coveragePercent": round(100 * sum(count for _, count in known) / cells.size, 2),
+        "classes": [
+            {"code": code, "label": WORLDCOVER_CLASSES[code], "percent": round(100 * count / cells.size, 2)}
+            for code, count in known
+        ],
+    }
+
+
+def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None, road_source=None, road_source_id=None, land_cover_source=None, land_cover_source_id=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
     if not source_id.strip():
@@ -147,7 +223,13 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     if not np.isfinite(heights).all():
         raise TerrainCoverageError("Elevation source does not cover the requested area.")
 
+    if (road_source is None) != (road_source_id is None):
+        raise ValueError("Supply both a road dataset and its identifier.")
     water = rasterize_water(water_source, grid) if water_source is not None else None
+    if (land_cover_source is None) != (land_cover_source_id is None):
+        raise ValueError("Supply both a land-cover dataset and its identifier.")
+    land_cover = summarize_land_cover(land_cover_source, land_cover_source_id, local, edge, samples) \
+        if land_cover_source is not None else None
     overview = terrain_overview(heights, spacing, water)
     starter_site = find_starter_site(heights, spacing, water)
     if output is None:
@@ -159,7 +241,11 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "water": water[::step, ::step].ravel().tolist() if water is not None else None,
         }
         return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
-                "starterSite": starter_site, "previewGrid": preview_grid, **({"geography": geography} if geography is not None else {})}
+                "starterSite": starter_site, "previewGrid": preview_grid, **({"landCover": land_cover} if land_cover is not None else {}), **({"geography": geography} if geography is not None else {})}
+
+    parcels = parcel_grid(heights, spacing, water, starter_site)
+    if road_source is not None:
+        add_road_distances(parcels, road_source, local, extent)
 
     chunks = []
     output.mkdir()
@@ -195,10 +281,14 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "sampleSpacingMeters": spacing,
             "encoding": "float32-le",
             "chunks": chunks,
-            "parcels": parcel_grid(heights, spacing, water, starter_site),
+            "parcels": parcels,
             "overview": overview,
             "starterSite": starter_site,
         }
+        if land_cover is not None:
+            manifest["landCover"] = land_cover
+        if road_source_id is not None:
+            manifest["roads"] = {"sourceId": road_source_id, "searchMeters": ROAD_SEARCH_METERS}
         if geography is not None:
             manifest["geography"] = geography
         if side_meters is not None:
@@ -226,6 +316,10 @@ def main():
     parser.add_argument("--water-source", type=Path)
     parser.add_argument("--water-source-id")
     parser.add_argument("--geography-json", type=json.loads)
+    parser.add_argument("--road-source", type=Path)
+    parser.add_argument("--road-source-id")
+    parser.add_argument("--land-cover-source", type=Path)
+    parser.add_argument("--land-cover-source-id")
     args = parser.parse_args()
     if args.preview == (args.output is not None):
         parser.error("Supply either an output directory or --preview.")
@@ -233,6 +327,7 @@ def main():
         result = export(
             args.source, args.source_id, args.latitude, args.longitude, args.area_km2,
             args.output, args.water_source, args.water_source_id, args.side_meters, args.geography_json,
+            args.road_source, args.road_source_id, args.land_cover_source, args.land_cover_source_id,
         )
         if args.preview:
             print(json.dumps(result))

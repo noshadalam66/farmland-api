@@ -221,13 +221,19 @@ test('a selected world serves real terrain to a second session of the same accou
     elevation: { attribution: 'USGS 3DEP', license: 'U.S. public domain', resolutionMeters: 10 },
     water: { attribution: 'Census TIGER/Line', license: 'U.S. public domain' },
   };
+  const readLandCover = (source) => source ? { source, sourceId: 'ESA-WorldCover-2021-v200' } : undefined;
+  const readRoads = (source) => source ? { source, sourceId: 'Census-TIGER-2024-roads' } : undefined;
   const west = {
     id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
     source: realSource, sourceId: 'USGS-3DEP', geography,
+    roads: readRoads(process.env.TEST_TERRAIN_ROADS_SOURCE),
+    landCover: readLandCover(process.env.TEST_TERRAIN_LAND_COVER),
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
   const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
     ? {
+        roads: readRoads(process.env.TEST_TERRAIN_SECOND_ROADS_SOURCE),
+        landCover: readLandCover(process.env.TEST_TERRAIN_SECOND_LAND_COVER),
         id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
         geography: { ...geography, label: 'Lake Natoma pilot' },
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
@@ -327,6 +333,17 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.deepEqual(manifest.overview, previewed.json().overview);
   assert.deepEqual(previewed.json().geography, { ...expectedRegion.geography, regionId: expectedRegion.id });
   assert.deepEqual(manifest.geography, previewed.json().geography);
+  assert.deepEqual(manifest.landCover, previewed.json().landCover);
+  if (expectedRegion.landCover) {
+    assert.equal(manifest.landCover.sourceId, expectedRegion.landCover.sourceId);
+    assert.ok(manifest.landCover.coveragePercent > 0 && manifest.landCover.coveragePercent <= 100);
+    assert.ok(manifest.landCover.classes.length > 1);
+    const total = manifest.landCover.classes.reduce((sum, entry) => sum + entry.percent, 0);
+    assert.ok(Math.abs(total - manifest.landCover.coveragePercent) < 0.1);
+  } else {
+    assert.equal(manifest.landCover, undefined);
+  }
+
   const grid = previewed.json().previewGrid;
   assert.equal(grid.axis, 9);
   assert.equal(grid.heightsMeters.length, 81);
@@ -364,6 +381,18 @@ test('a selected world serves real terrain to a second session of the same accou
   const land = (await get('/v1/world/parcels')).json();
   assert.equal(land.parcels.length, 16);
   assert.equal(new Set(land.parcels.map((parcel) => parcel.code)).size, 16);
+  if (expectedRegion.roads) {
+    assert.deepEqual(manifest.roads, { sourceId: expectedRegion.roads.sourceId, searchMeters: 1000 });
+    const distances = land.parcels.map((parcel) => parcel.nearestRoadMeters);
+    assert.ok(distances.some(Number.isFinite));
+    assert.ok(distances.every((distance) => distance === null || (distance >= 0 && distance <= 1000)));
+  } else {
+    assert.equal(manifest.roads, undefined);
+    assert.ok(land.parcels.every((parcel) => parcel.nearestRoadMeters === undefined));
+  }
+  const waterDistances = land.parcels.map((parcel) => parcel.nearestWaterSampleMeters);
+  assert.ok(waterDistances.every((distance) => Number.isFinite(distance) && distance >= 0));
+  assert.ok(new Set(waterDistances).size > 1);
   const available = land.parcels.find((parcel) => parcel.eligible);
   assert.ok(available, 'Pilot world should have a dry expansion parcel.');
   const command = (revision, action, parcelCode) =>

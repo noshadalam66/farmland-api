@@ -129,3 +129,37 @@ terrain estimates, and ownership. Submit a `buy_world_parcel` command
 with the parcel code, revision, and command ID through the usual farm
 command endpoint. Ownership and the wallet debit commit together.
 Existing saved worlds without a parcel grid remain playable.
+
+### Road and water proximity
+
+A region may optionally include a `roads` object with a dataset path and
+versioned `sourceId`. Use a single georeferenced line layer. If attribution
+is available, add `geography.roads` with the same fields as
+`geography.water`. For the US pilots, download the U.S. Census Bureau's
+[TIGER/Line county roads](https://www2.census.gov/geo/tiger/TIGER2024/ROADS/)
+for San Francisco (06075) or Sacramento (06067). Extract the shapefile
+and its sidecars. For example, set `roads.source` to
+`roads/tl_2024_06075_roads.shp` and `roads.sourceId` to
+`TIGER2024/tl_2024_06075_roads`.
+
+New manifests report road distance from each parcel center up to 1 km
+where a road layer is configured. Water distance uses the nearest mapped
+water sample inside the world boundary. These measurements are straight-line
+estimates. They do not grant real-world access or affect parcel eligibility.
+
+### ESA WorldCover
+
+Optionally set `landCover.source` to a cropped, single-band ESA WorldCover
+2021 v200 classification raster and `landCover.sourceId` to its versioned
+identifier. Set `geography.landCover` to the provider attribution, license,
+and nominal resolution of 10 m. For example, use attribution
+`ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)`
+and license `CC BY 4.0`. Use the [WorldCover download and license information](https://esa-worldcover.org/en/data-access)
+to prepare the input. Both California pilot regions are within the
+`N36W123` source tile.
+
+The exporter samples the input on the terrain grid using nearest-neighbor
+resampling. Unknown and missing codes lower coverage without being counted
+as land. The class percentages describe shares of grid samples. Coverage
+describes how many samples were classified. Terrain eligibility continues
+to use elevation and the separate surface-water layer.
