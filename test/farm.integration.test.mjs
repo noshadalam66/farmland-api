@@ -52,7 +52,11 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(initial.revision, 0);
   assert.equal((await submit('web', { commandId: randomUUID(), expectedRevision: 0,
     action: 'buy_bakery' })).json().code, 'bakery_requires_mill');
-  assert.deepEqual(initial.cropGrowthMilliseconds, { wheat: 60_000, corn: 90_000, rice: 120_000 });
+  const winter = [0, 1, 11].includes(new Date(initial.serverTime).getUTCMonth());
+  assert.deepEqual(initial.cropGrowthMilliseconds, {
+    wheat: 60_000, corn: 90_000, rice: 120_000, vegetables: 45_000, potato: 75_000,
+    barley: 105_000, soybean: 135_000, cotton: winter ? 180_000 : 150_000, sugarcane: winter ? 198_000 : 165_000, fruit: 180_000,
+  });
   assert.equal(initial.plot, null);
   assert.deepEqual(initial.starterParcel, { owned: false, price: 5, voucherBalance: 5 });
   const claim = { commandId: randomUUID(), expectedRevision: initial.revision, action: 'buy_starter_parcel' };
@@ -516,9 +520,11 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
     return response.json();
   };
   await pool.query(`UPDATE starter_farms SET planted_crop = NULL, planted_at = NULL,
-    ready_at = NULL, watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
+    ready_at = NULL, seed_batch_id = NULL, queued_crop = NULL, queued_seed_batch_id = NULL, reserved_seed_coins = 0,
+    watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
   await pool.query(`UPDATE farm_expansion_plots SET planted_crop = NULL, planted_at = NULL,
-    ready_at = NULL, watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
+    ready_at = NULL, seed_batch_id = NULL, queued_crop = NULL, queued_seed_batch_id = NULL, reserved_seed_coins = 0,
+    watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
   const freshFields = (await load('web')).json();
   assert.equal((await sendField('queue_crop', freshFields.revision, { crop: 'rice' }, 409)).code, 'plot_empty');
   const plantedField = await sendField('plant', freshFields.revision, { crop: 'wheat' });
@@ -555,5 +561,133 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(replanted.plot.queuedCrop, undefined);
   assert.equal(Date.parse(replanted.plot.readyAt) - Date.parse(replanted.plot.plantedAt), 120_000);
   assert.deepEqual((await load('android')).json().plot, replanted.plot);
+
+
+  assert.equal((await sendField('harvest_both', replanted.revision, {}, 409)).code, 'crop_not_ready');
+  assert.equal((await sendField('plant_both', replanted.revision, { crop: 'corn' }, 409)).code, 'plot_occupied');
+  const secondQueue = await sendField('queue_crop', replanted.revision, { plotId: 'expansion', crop: 'wheat' });
+  const remainingStock = secondQueue.inventory;
+  for (const table of ['starter_farms', 'farm_expansion_plots']) {
+    await pool.query(`UPDATE ${table} SET planted_at = now() - interval '3 minutes',
+      ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  }
+  const bulkHarvest = fieldCommand(secondQueue.revision, 'harvest_both');
+  const [firstBulk, repeatedBulk] = await Promise.all([submit('web', bulkHarvest), submit('android', bulkHarvest)]);
+  assert.equal(firstBulk.statusCode, 200, firstBulk.body);
+  const bulk = firstBulk.json();
+  assert.deepEqual(bulk, repeatedBulk.json());
+  assert.equal(bulk.revision, secondQueue.revision + 1);
+  assert.equal(bulk.plot, null);
+  assert.equal(bulk.expansion.plot.crop, 'wheat');
+  assert.equal(bulk.expansion.plot.queuedCrop, undefined);
+  assert.equal(bulk.inventory.corn, remainingStock.corn + 1);
+  assert.equal(bulk.inventory.rice, remainingStock.rice + 1);
+  assert.deepEqual((await load('ios')).json().expansion.plot, bulk.expansion.plot);
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_crop = NULL, planted_at = NULL, ready_at = NULL, seed_batch_id = NULL, rotated = false
+    WHERE player_uid = $1`, [playerUid]);
+  const bulkPlant = await sendField('plant_both', bulk.revision, { crop: 'corn' });
+  assert.equal(bulkPlant.revision, bulk.revision + 1);
+  assert.equal(bulkPlant.plot.crop, 'corn');
+  assert.equal(bulkPlant.expansion.plot.crop, 'corn');
+  assert.equal(bulkPlant.plot.readyAt, bulkPlant.expansion.plot.readyAt);
+
+  await pool.query('UPDATE starter_farms SET coins = 20 WHERE player_uid = $1', [playerUid]);
+  const irrigation = fieldCommand(bulkPlant.revision, 'install_irrigation', { plotId: 'expansion' });
+  const installedResponse = await submit('web', irrigation);
+  assert.equal(installedResponse.statusCode, 200, installedResponse.body);
+  const irrigated = installedResponse.json();
+  assert.equal(irrigated.irrigation.expansion, true);
+  assert.equal(irrigated.expansion.plot.watered, true);
+  assert.equal(irrigated.plot.watered, undefined);
+  assert.equal(irrigated.wallet.coins, 20 - irrigated.irrigation.price);
+  assert.deepEqual((await submit('android', irrigation)).json(), irrigated);
+
+  const fruitQueue = await sendField('queue_crop', irrigated.revision, { plotId: 'expansion', crop: 'fruit' });
+  assert.equal(fruitQueue.expansion.plot.reservedSeedCoins, fruitQueue.cropSeedPrices.fruit);
+  assert.equal(fruitQueue.wallet.coins, irrigated.wallet.coins - fruitQueue.cropSeedPrices.fruit);
+  const cheaperQueue = await sendField('queue_crop', fruitQueue.revision, { plotId: 'expansion', crop: 'potato' });
+  assert.equal(cheaperQueue.wallet.coins, irrigated.wallet.coins - cheaperQueue.cropSeedPrices.potato);
+  const refund = await sendField('clear_crop_queue', cheaperQueue.revision, { plotId: 'expansion' });
+  assert.equal(refund.wallet.coins, irrigated.wallet.coins);
+  const prepaid = fieldCommand(refund.revision, 'queue_crop', { plotId: 'expansion', crop: 'fruit' });
+  const reservation = await submit('web', prepaid);
+  assert.equal(reservation.statusCode, 200, reservation.body);
+  assert.deepEqual((await submit('ios', prepaid)).json(), reservation.json());
+  await pool.query('UPDATE starter_farms SET coins = 0 WHERE player_uid = $1', [playerUid]);
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '3 minutes',
+    ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  const fruit = await sendField('harvest', reservation.json().revision, { plotId: 'expansion' });
+  assert.equal(fruit.expansion.plot.crop, 'fruit');
+  assert.equal(fruit.expansion.plot.rotated, true);
+  assert.equal(fruit.expansion.plot.seedBatchId, prepaid.commandId);
+  assert.equal(fruit.wallet.coins, 0);
+  assert.equal(fruit.expansion.plot.watered, true);
+  const productive = await sendField('fertilize', fruit.revision, { plotId: 'expansion' });
+  assert.equal(productive.expansion.plot.expectedYield, 3);
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '4 minutes',
+    ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  const fruitStock = await sendField('harvest', productive.revision, { plotId: 'expansion' });
+  assert.equal(fruitStock.inventory.fruit, 3);
+  assert.equal(fruitStock.expansion.plot.seedBatchId, prepaid.commandId);
+  assert.equal(fruitStock.expansion.plot.crop, 'fruit');
+  assert.equal(Date.parse(fruitStock.expansion.plot.readyAt) - Date.parse(fruitStock.expansion.plot.plantedAt), 90_000);
+  assert.equal((await load('web')).json().inventory.fruit, 3);
+  const soldFruit = await sendField('sell', fruitStock.revision, { crop: 'fruit' });
+  assert.equal(soldFruit.inventory.fruit, 2);
+  assert.equal(soldFruit.wallet.coins, fruitStock.wallet.coins + fruitStock.market.sellPrices.fruit);
+
+  const hire = fieldCommand(soldFruit.revision, 'hire_farmhand', { plotId: 'expansion' });
+  const hiredResponse = await submit('web', hire);
+  assert.equal(hiredResponse.statusCode, 200, hiredResponse.body);
+  const hired = hiredResponse.json();
+  assert.equal(hired.expansion.plot.farmhandUsed, true);
+  assert.equal(hired.wallet.coins, soldFruit.wallet.coins - hired.farmhand.price);
+  assert.equal(Date.parse(soldFruit.expansion.plot.readyAt) - Date.parse(hired.expansion.plot.readyAt), 30_000);
+  assert.deepEqual((await submit('ios', hire)).json(), hired);
+  assert.deepEqual((await load('android')).json().expansion.plot, hired.expansion.plot);
+  assert.equal((await sendField('hire_farmhand', hired.revision, { plotId: 'expansion' }, 409)).code, 'farmhand_used');
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = '2024-07-01T00:00:00Z',
+    ready_at = now() + interval '60 seconds', soil_nutrients = 60 WHERE player_uid = $1`, [playerUid]);
+  const infested = (await load('android')).json();
+  assert.equal(infested.expansion.plot.condition.season, 'summer');
+  assert.equal(infested.expansion.plot.condition.pestActive, true);
+  assert.equal(infested.returnSummary.treatablePlots, 1);
+  assert.equal(infested.returnSummary.offlineExpenses, 0);
+  const treat = fieldCommand(infested.revision, 'treat_pests', { plotId: 'expansion' });
+  const treatedResponse = await submit('ios', treat);
+  assert.equal(treatedResponse.statusCode, 200, treatedResponse.body);
+  const treated = treatedResponse.json();
+  assert.equal(treated.expansion.plot.condition.pestActive, false);
+  assert.equal(treated.expansion.plot.condition.health, infested.expansion.plot.condition.health + 25);
+  assert.deepEqual((await submit('android', treat)).json(), treated);
+  assert.deepEqual((await load('web')).json().expansion.plot.condition, treated.expansion.plot.condition);
+  assert.equal((await sendField('treat_pests', treated.revision, { plotId: 'expansion' }, 409)).code, 'no_active_pests');
+
+  await pool.query('UPDATE starter_farms SET coins = 25 WHERE player_uid = $1', [playerUid]);
+  const tractorPurchase = fieldCommand(treated.revision, 'buy_tractor');
+  const tractorResponse = await submit('web', tractorPurchase);
+  assert.equal(tractorResponse.statusCode, 200, tractorResponse.body);
+  const equipped = tractorResponse.json();
+  assert.equal(equipped.tractor.owned, true);
+  assert.equal(equipped.wallet.coins, 25 - equipped.tractor.price);
+  assert.equal(equipped.expansion.plot.readyAt, treated.expansion.plot.readyAt);
+  assert.deepEqual((await submit('ios', tractorPurchase)).json(), equipped);
+  await pool.query(`UPDATE farm_expansion_plots SET ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  const regrowth = await sendField('harvest', equipped.revision, { plotId: 'expansion' });
+  assert.equal(Date.parse(regrowth.expansion.plot.readyAt) - Date.parse(regrowth.expansion.plot.plantedAt), 72_000);
+  assert.equal((await load('android')).json().tractor.owned, true);
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '90 days',
+    ready_at = now() - interval '89 days' WHERE player_uid = $1`, [playerUid]);
+  const longAbsence = (await load('ios')).json();
+  assert.deepEqual(longAbsence.inventory, regrowth.inventory);
+  assert.equal(longAbsence.wallet.coins, regrowth.wallet.coins);
+  const harvestAfterAbsence = await sendField('harvest', longAbsence.revision, { plotId: 'expansion' });
+  assert.equal(harvestAfterAbsence.inventory.fruit - longAbsence.inventory.fruit,
+    longAbsence.expansion.plot.expectedYield ?? 1);
+  assert.equal((await sendField('harvest', harvestAfterAbsence.revision, { plotId: 'expansion' }, 409)).code,
+    'crop_not_ready');
 
 });

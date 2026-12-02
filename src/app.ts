@@ -37,7 +37,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_world_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     partnerId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
@@ -49,6 +49,10 @@ const commandSchema = {
     plotId: { type: 'string', enum: ['starter', 'expansion'] },
   },
   allOf: [
+    { if: { properties: { action: { const: 'plant_both' } } },
+      then: { required: ['crop'], not: { required: ['plotId'] } } },
+    { if: { properties: { action: { const: 'harvest_both' } } },
+      then: { not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } } },
     { if: { properties: { action: { const: 'buy_world_parcel' } } },
       then: { required: ['parcelCode'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { required: ['parcelCode'] } } },
@@ -68,10 +72,10 @@ const commandSchema = {
     { if: { properties: { action: { const: 'buy_animal' } } },
       then: { required: ['species'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { required: ['species'] } } },
-    { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize', 'clear_crop_queue'] } } }, then: { not: { required: ['crop'] } } },
+    { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'] } } }, then: { not: { required: ['crop'] } } },
     { if: { properties: { action: { const: 'queue_crop' } } }, then: { required: ['crop'] } },
     { if: { properties: { action: { const: 'sell' } } }, then: { required: ['crop'], not: { required: ['plotId'] } } },
-    { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel'] } } },
+    { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel', 'buy_tractor'] } } },
       then: { not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } } },
   ],
 } as const;
