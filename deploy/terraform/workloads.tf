@@ -51,6 +51,37 @@ resource "google_cloud_run_v2_service" "api" {
           value = env.value
         }
       }
+      dynamic "env" {
+        for_each = contains(keys(local.terrain_delivery), each.key) ? {
+          TERRAIN_STORAGE_BUCKET = google_storage_bucket.terrain[each.key].name
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = contains(keys(local.terrain_cdn), each.key) ? {
+          TERRAIN_CDN_ORIGIN   = "https://${each.value.api_domain}"
+          TERRAIN_CDN_KEY_NAME = var.terrain_cdn.key_name
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = contains(keys(local.terrain_cdn), each.key) ? [var.terrain_cdn.key_version] : []
+        content {
+          name = "TERRAIN_CDN_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.terrain_cdn[each.key].secret_id
+              version = env.value
+            }
+          }
+        }
+      }
       env {
         name = "DATABASE_URL"
         value_source {
@@ -67,7 +98,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_iam_member.database_url]
+  depends_on = [google_secret_manager_secret_iam_member.database_url, google_storage_bucket_iam_member.terrain_runtime, google_secret_manager_secret_iam_member.terrain_cdn]
 }
 
 resource "google_cloud_run_v2_job" "terrain" {
@@ -117,6 +148,13 @@ resource "google_cloud_run_v2_job" "terrain" {
           name  = "TERRAIN_REGION_CATALOG"
           value = "/terrain/datasets/terrain-regions.json"
         }
+        dynamic "env" {
+          for_each = contains(keys(local.terrain_delivery), each.key) ? [google_storage_bucket.terrain[each.key].name] : []
+          content {
+            name  = "TERRAIN_STORAGE_BUCKET"
+            value = env.value
+          }
+        }
         env {
           name = "DATABASE_URL"
           value_source {
@@ -129,5 +167,5 @@ resource "google_cloud_run_v2_job" "terrain" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_iam_member.database_url]
+  depends_on = [google_secret_manager_secret_iam_member.database_url, google_storage_bucket_iam_member.terrain_runtime, google_secret_manager_secret_iam_member.terrain_cdn]
 }

@@ -62,6 +62,26 @@ resource "google_compute_url_map" "api" {
   default_service = google_compute_backend_service.api[each.key].id
 
   dynamic "host_rule" {
+    for_each = local.terrain_cdn
+    content {
+      hosts        = [host_rule.value.api_domain]
+      path_matcher = "terrain"
+    }
+  }
+
+  dynamic "path_matcher" {
+    for_each = local.terrain_cdn
+    content {
+      name            = "terrain"
+      default_service = google_compute_backend_service.api[path_matcher.key].id
+      path_rule {
+        paths   = ["/terrain/*"]
+        service = google_compute_backend_bucket.terrain[path_matcher.key].id
+      }
+    }
+  }
+
+  dynamic "host_rule" {
     for_each = local.web
     content {
       hosts        = [local.web_domains[host_rule.key]]

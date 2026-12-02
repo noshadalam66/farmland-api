@@ -241,3 +241,45 @@ Links stream through the API from the existing terrain directory. The
 normal authenticated file route is available if the signer is disabled
 or a link expires. The endpoint uses `Cache-Control: no-store`. Live
 storage/CDN delivery requires a separate deployment integration.
+
+### Tucson arid pilot
+
+Prepare the Tucson entry from the host dataset directory. The NOAA climate
+profile is based on Tucson International Airport's 1991–2020 normals.
+Biome labels are regional catalog labels used for presentation.
+
+```sh
+mkdir -p tucson-desert/water
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -110.98 32.18 -110.90 32.10 -co COMPRESS=DEFLATE \
+  /vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n33w111/USGS_13_n33w111_20240401.tif \
+  tucson-desert/elevation.tif
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -110.98 32.18 -110.90 32.10 -co COMPRESS=DEFLATE \
+  /vsicurl/https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N30W111_Map.tif \
+  tucson-desert/land-cover.tif
+curl -fL https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER/tl_2024_04019_areawater.zip \
+  -o tucson-desert/water.zip
+unzip tucson-desert/water.zip -d tucson-desert/water
+python3 "$API_CHECKOUT/workers/terrain/prepare_ssurgo.py" tucson-desert/soil.geojson -110.98 32.10 -110.90 32.18
+```
+
+Set `TEST_TERRAIN_TUCSON_ROOT` to the prepared directory and
+`TEST_TERRAIN_PILOT=tucson-desert` for the real-terrain integration case.
+
+### Truckee highland and Hilo tropical pilots
+
+Use the same crop and import steps as the Tucson pilot, substituting the
+following dataset identifiers. The four bounds follow the order expected
+by `gdal_translate -projwin`. Pass them as west, south, east, north to
+`prepare_ssurgo.py`.
+
+| Region directory | Crop bounds west north east south | USGS historical filename | WorldCover tile | TIGER county |
+| --- | --- | --- | --- | --- |
+| `truckee-highland` | `-120.21 39.37 -120.13 39.29` | `n40w121/USGS_13_n40w121_20250514.tif` | `N39W123` | `06057` |
+| `hilo-tropical` | `-155.13 19.74 -155.05 19.66` | `n20w156/USGS_13_n20w156_20250611.tif` | `N18W156` | `15001` |
+
+For local integration checks use `TEST_TERRAIN_TRUCKEE_ROOT` or
+`TEST_TERRAIN_HILO_ROOT` and set `TEST_TERRAIN_PILOT` to the matching
+region directory name. Remove any entries from the deployed catalog whose
+datasets are still being prepared.

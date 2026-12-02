@@ -1,3 +1,4 @@
+import { createTerrainStorage } from './terrain-storage.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import pg from 'pg';
@@ -9,7 +10,12 @@ if (!DATABASE_URL || !TERRAIN_ROOT) throw new Error('Set DATABASE_URL and TERRAI
 
 const sourceConfig = await readTerrainSourceConfig(process.env);
 if (!sourceConfig) throw new Error('Set TERRAIN_REGION_CATALOG or TERRAIN_SOURCE and TERRAIN_SOURCE_ID.');
-const config = { ...sourceConfig, root: resolve(TERRAIN_ROOT) };
+const config = {
+  ...sourceConfig,
+  root: resolve(TERRAIN_ROOT),
+  terrainStorage: process.env.TERRAIN_STORAGE_BUCKET
+    ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET) : undefined,
+};
 
 const watch = process.argv.includes('--watch');
 const shutdown = new AbortController();

@@ -1,3 +1,4 @@
+import type { TerrainStorage } from './terrain-storage.js';
 import { loadWorldParcels } from './world-parcels.js';
 import { sendTerrainFile, terrainLinkSeconds, type TerrainLinks } from './terrain-links.js';
 import type { FastifyInstance } from 'fastify';
@@ -106,7 +107,7 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks) {
+export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links'>) {
   if (preview) {
     api.post<{ Body: PreviewArea }>('/world/preview', {
       schema: { body: {
@@ -133,7 +134,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       return land ?? reply.code(404).send({ code: 'world_parcels_unavailable' });
     });
 
-    if (links) {
+    if (links || storage) {
       api.get('/world/terrain-links', async (request, reply) => {
         const artifact = await store.loadArtifact(request.playerUid);
         if (!artifact) return reply.code(404).send({ code: 'terrain_not_found' });
@@ -142,6 +143,15 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
         for (let y = 0; y < axis; y++) {
           for (let x = 0; x < axis; x++) names.push(`height-${x}-${y}.f32`, `water-${x}-${y}.u8`);
         }
+        if (storage) {
+          try {
+            const assets = await storage.links(artifact.worldId, artifact.artifactId, names);
+            if (assets) return { expiresInSeconds: terrainLinkSeconds, assets };
+          } catch {
+            request.log.warn({ event: 'terrain_cloud_link_failed', artifactId: artifact.artifactId });
+          }
+        }
+        if (!links) return reply.code(404).send({ code: 'terrain_not_found' });
         return {
           expiresInSeconds: terrainLinkSeconds,
           assets: Object.fromEntries(names.map((name) => [name, links.issue(artifact.worldId, artifact.artifactId, name)])),

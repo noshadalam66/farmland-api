@@ -21,6 +21,8 @@ run "production_workload" {
   command = plan
   variables {
     environment                     = "production"
+    enable_terrain_storage          = true
+    terrain_cdn                     = { key_name = "staging-key", key_version = "1" }
     enable_web_cdn                  = true
     terrain_backup_database_version = "1"
     workload = {
