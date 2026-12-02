@@ -6,6 +6,7 @@ import pg from 'pg';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { startFarmSimulation } from './farm-simulation.js';
 import { FarmStore } from './farm.js';
 import { LeaderboardStore } from './leaderboard.js';
 import { ProfileStore } from './profile.js';
@@ -35,7 +36,7 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   terrainPreview,
   terrainRegions: sources ? terrainRegionOptions(sources) : [],
   checkReady: async () => {
-    await pool.query('SELECT 1 FROM starter_farms LIMIT 1');
+    await pool.query('SELECT 1 FROM farm_simulation_timers LIMIT 1');
     if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);
   },
   verifyToken: (token: string) => getAuth().verifyIdToken(token),
@@ -43,7 +44,13 @@ const services = pool && FIREBASE_PROJECT_ID ? {
 if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
 
 const app = createApp(services, WEB_ORIGIN);
-app.addHook('onClose', async () => { await pool?.end(); });
+const stopFarmSimulation = pool ? startFarmSimulation(pool, (error) => {
+  app.log.error({ err: error }, 'Farm simulation batch failed');
+}) : undefined;
+app.addHook('onClose', async () => {
+  await stopFarmSimulation?.();
+  await pool?.end();
+});
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => { void app.close(); });
 }

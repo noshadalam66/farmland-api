@@ -16,6 +16,8 @@ const extraCrops = ['vegetables', 'potato', 'barley', 'soybean', 'cotton', 'suga
 export const crops = ['wheat', 'corn', 'rice', ...extraCrops] as const;
 type Crop = typeof crops[number];
 type Product = 'milk' | 'eggs' | 'flour' | 'bread';
+type CropGrade = 'low' | 'standard' | 'high';
+type CropGrades = Partial<Record<Crop, CropGrade>>;
 type PlotId = 'starter' | 'expansion';
 
 export type FarmCommand = {
@@ -76,7 +78,7 @@ export type FarmState = {
   revision: number;
   inventory: Record<'wheat' | 'corn' | 'rice' | Product, number> & Partial<Record<typeof extraCrops[number], number>>;
   wallet: { coins: number };
-  market: { sellPrices: Record<Crop, number> };
+  market: { sellPrices: Record<Crop, number>; nextSalePrices?: Record<Crop, number> };
   cropGrowthMilliseconds: Record<Crop, number>;
   fieldQueueEnabled: true;
   bulkFieldsEnabled: true;
@@ -120,6 +122,15 @@ function starterParcelState(owned: boolean) {
 const sellPrices: Record<Crop, number> = {
   wheat: 3, corn: 5, rice: 7, vegetables: 2, potato: 4, barley: 6, soybean: 8, cotton: 9, sugarcane: 10, fruit: 11,
 };
+function cropSalePrice(crop: Crop, grade: CropGrade | undefined): number {
+  return sellPrices[crop] + (grade === 'high' ? 1 : grade === 'low' ? -1 : 0);
+}
+
+function nextSalePrices(grades: CropGrades): Record<Crop, number> {
+  return { ...sellPrices, ...Object.fromEntries(crops.map((crop) => [
+    crop, cropSalePrice(crop, grades[crop]),
+  ])) };
+}
 const growthMilliseconds: Record<Crop, number> = {
   wheat: 60_000, corn: 90_000, rice: 120_000, vegetables: 45_000, potato: 75_000,
   barley: 105_000, soybean: 135_000, cotton: 150_000, sugarcane: 165_000, fruit: 180_000,
@@ -159,7 +170,7 @@ function readSavedState(state: SavedFarmState): FarmState {
     town: townState(state.town?.buildings ?? [], new Date(state.serverTime)),
     townOrders: state.townOrders ?? orderState(new Date(state.serverTime), state.town?.residents ?? 0, []),
     wallet: state.wallet ?? { coins: 0 },
-    market: { sellPrices: { ...sellPrices, ...state.market?.sellPrices } },
+    market: { ...state.market, sellPrices: { ...sellPrices, ...state.market?.sellPrices } },
     fieldQueueEnabled: true,
     bulkFieldsEnabled: true,
     farmhand: state.farmhand ?? farmhandState(state.expansion?.owned === true),
@@ -250,7 +261,7 @@ function plotState(plot: PlotRow | undefined, now: Date): PlotState {
   };
 }
 
-function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], fulfilled: TownOrderKey[], expansion?: PlotRow): FarmState {
+function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], fulfilled: TownOrderKey[], expansion?: PlotRow, grades: CropGrades = {}): FarmState {
   const town = townState(buildings, now);
   return {
     revision: farm.revision,
@@ -259,7 +270,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
       ...Object.fromEntries(extraCrops.filter((crop) => farm[crop] > 0).map((crop) => [crop, farm[crop]])),
     },
     wallet: { coins: farm.coins },
-    market: { sellPrices },
+    market: { sellPrices, nextSalePrices: nextSalePrices(grades) },
     fieldQueueEnabled: true,
     bulkFieldsEnabled: true,
     tractor: { owned: farm.tractor_owned, unlocked: Boolean(expansion), price: tractorPrice, reductionPercent: tractorReductionPercent },
@@ -284,14 +295,14 @@ export class FarmStore {
   constructor(private readonly pool: Pool, private readonly terrainRoot?: string) {}
 
   async load(playerUid: string): Promise<FarmState> {
-    const { rows: [farm] } = await this.pool.query<FarmRow & { server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
+    const { rows: [farm] } = await this.pool.query<FarmRow & { grades: CropGrades; server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
       expansion_queued_crop: Crop | null; expansion_seed_batch_id: string | null; expansion_queued_seed_batch_id: string | null; expansion_reserved_seed_coins: number; expansion_farmhand_used: boolean; expansion_soil_nutrients: number; expansion_pests_treated: boolean; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
       `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns},
               COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
               COALESCE(farm.flour, 0) AS flour, COALESCE(farm.bread, 0) AS bread,
               COALESCE(farm.tractor_owned, false) AS tractor_owned, COALESCE(farm.bakery_storage_upgraded, false) AS bakery_storage_upgraded, COALESCE(farm.coins, 0) AS coins, farm.planted_at, farm.ready_at, farm.planted_crop, farm.queued_crop, farm.watered, farm.fertilized, farm.rotated, farm.irrigated, farm.last_crop, farm.seed_batch_id, farm.queued_seed_batch_id, farm.reserved_seed_coins, farm.farmhand_used, farm.soil_nutrients, farm.pests_treated,
-              statement_timestamp() AS server_time,
+              statement_timestamp() AS server_time, farm_next_crop_grades(player.uid, to_jsonb(farm)) AS grades,
               expansion.player_uid IS NOT NULL AS expansion_owned, expansion.planted_crop AS expansion_crop, expansion.queued_crop AS expansion_queued_crop,
               expansion.planted_at AS expansion_planted_at, expansion.ready_at AS expansion_ready_at, expansion.watered AS expansion_watered,
               expansion.fertilized AS expansion_fertilized, expansion.rotated AS expansion_rotated,
@@ -310,7 +321,7 @@ export class FarmStore {
       queued_seed_batch_id: farm.expansion_queued_seed_batch_id, reserved_seed_coins: farm.expansion_reserved_seed_coins, farmhand_used: farm.expansion_farmhand_used,
       soil_nutrients: farm.expansion_soil_nutrients, pests_treated: farm.expansion_pests_treated,
     } : undefined;
-    return snapshot(farm, farm.server_time, farm.animals, farm.breeding, farm.mill, farm.bakery, farm.buildings, farm.fulfilled, expansion);
+    return snapshot(farm, farm.server_time, farm.animals, farm.breeding, farm.mill, farm.bakery, farm.buildings, farm.fulfilled, expansion, farm.grades);
   }
 
   async execute(playerUid: string, command: FarmCommand): Promise<CommandResult> {
@@ -350,7 +361,8 @@ export class FarmStore {
     const { rows: [{ animals, breeding, mill, bakery, buildings, fulfilled }] } = await client.query<{ animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
       `SELECT ${animalRosterExpression} AS animals, ${breedingExpression} AS breeding, ${millExpression} AS mill, ${bakeryExpression} AS bakery, ${townBuildingsExpression} AS buildings, ${fulfilledOrdersExpression('parameter')} AS fulfilled FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, utcOrderDate(now)],
     );
-    const state = snapshot(farm, now, animals, breeding, mill, bakery, buildings, fulfilled, expansion);
+    const grades = await this.cropGrades(client, playerUid, farm);
+    const state = snapshot(farm, now, animals, breeding, mill, bakery, buildings, fulfilled, expansion, grades);
     const { rows: [previous] } = await client.query<{
       action: FarmCommand['action'];
       expected_revision: number;
@@ -479,7 +491,7 @@ export class FarmStore {
     let updatedFulfilled = fulfilled;
     switch (command.action) {
       case 'sell':
-        coinDelta = sellPrices[command.crop];
+        coinDelta = cropSalePrice(command.crop, grades[command.crop]);
         reason = 'crop_sale';
         updated = await this.sellCrop(client, playerUid, command.crop, coinDelta);
         break;
@@ -684,6 +696,10 @@ export class FarmStore {
           if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
           if (coinDelta < 0) reason = 'seed_purchase';
         }
+        if (harvesting) {
+          await this.gradeHarvest(client, playerUid, farm, now);
+          await this.gradeHarvest(client, playerUid, expansion, now);
+        }
         const starterNext = newPlot(harvesting ? nextCropAfterHarvest(farm) : command.crop, now, farm, harvesting, seedBatchId, farm.tractor_owned);
         const expansionNext = newPlot(harvesting ? nextCropAfterHarvest(expansion) : command.crop, now, expansion, harvesting, seedBatchId, farm.tractor_owned);
         await this.updatePlot(client, playerUid, harvesting ? farm.planted_crop : null, harvestAmount(farm, now),
@@ -765,11 +781,13 @@ export class FarmStore {
           await this.saveExpansionPlot(client, playerUid, times);
           updatedExpansion = times;
         }
+        if (harvestedCrop && plot) await this.gradeHarvest(client, playerUid, plot, now);
         const amount = harvestAmount(plot, now);
         updated = await this.updatePlot(client, playerUid, harvestedCrop, amount, plotId === 'starter', times, true, coinDelta);
       }
     }
-    const response = snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery, updatedBuildings, updatedFulfilled, updatedExpansion);
+    const response = snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery, updatedBuildings, updatedFulfilled, updatedExpansion,
+      await this.cropGrades(client, playerUid, updated));
     await client.query(
       `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date, parcel_code)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
@@ -783,6 +801,19 @@ export class FarmStore {
       );
     }
     return { ok: true, state: response };
+  }
+
+  private async cropGrades(client: PoolClient, playerUid: string, stock: FarmRow): Promise<CropGrades> {
+    const { rows: [result] } = await client.query<{ grades: CropGrades }>(
+      'SELECT farm_next_crop_grades($1, $2::jsonb) AS grades',
+      [playerUid, Object.fromEntries(crops.map((crop) => [crop, stock[crop]]))],
+    );
+    return result.grades;
+  }
+
+  private async gradeHarvest(client: PoolClient, playerUid: string, plot: PlotRow, now: Date) {
+    await client.query('INSERT INTO farm_crop_lots (player_uid, crop, quantity, quality) VALUES ($1, $2, $3, $4)',
+      [playerUid, plot.planted_crop, harvestAmount(plot, now), fieldCondition(plot, now).quality]);
   }
 
   private async adjustWallet(client: PoolClient, playerUid: string, coinDelta: number) {

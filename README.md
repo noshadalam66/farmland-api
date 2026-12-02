@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000035 before using the current farming API.
+Apply migrations through 000037 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -371,3 +371,15 @@ Offline progression uses the active crop, animal and production timers plus
 explicitly queued batches as the limit. Reading return status does not mint
 inventory, charge money or start additional cycles. Orchard regrowth and field
 queues start their next cycle when the player harvests the completed crop.
+
+The market's `nextSalePrices` quotes the oldest unit of each in-stock crop.
+High grade adds one coin, low grade subtracts one coin, and standard grade
+uses the base `sellPrices`. The sale validates the farm revision and computes
+the price inside the same transaction that consumes the unit.
+
+The background simulation checks due work every five seconds, completes up
+to 100 active timers per pass and coordinates concurrent instances with row
+locks. Starting, changing or collecting work updates the indexed timer
+queue transactionally. One timer is retained per active slot. Readiness and
+claim validation use the database clock even while the backlog is draining.
+Completing a timer does not grant stock, start another cycle or charge coins.
