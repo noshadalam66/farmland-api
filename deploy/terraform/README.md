@@ -81,3 +81,23 @@ archives into an empty terrain root and confirm the restored world loads
 before enabling writes. Keep the offline database-plus-terrain drill for
 an exact, coordinated snapshot. Verify the daily job once and check its
 `terrain_backup` log and execution status after deployment.
+
+### Private terrain delivery
+
+Set `enable_terrain_storage = true` with workload configuration to publish
+new terrain packages to a private bucket and issue short-lived Cloud
+Storage URLs. Jobs retain the local copy for compatibility and fallback.
+Older packages can continue using their local copy. Prepare the bucket and
+runtime IAM before enabling scheduled generation.
+
+To add Cloud CDN, install a 128-bit URL signing key on the backend bucket
+named by `terrain_cdn_backend`. Authorize the Cloud CDN cache-fill service
+account to read objects from the private terrain bucket. Put the same
+base64url key in the Secret Manager secret printed as `terrain_cdn_secret`.
+Set `terrain_cdn.key_name` and `terrain_cdn.key_version` and apply. Keep the
+key value out of Terraform state. The HTTPS API hostname then routes
+`/terrain/*` to Cloud CDN while the existing API paths remain on Cloud Run.
+
+Verify unsigned reads fail, valid links load terrain from WebGL and native
+builds, and expired links fall back to signed-in API requests. Use a
+disposable staging world to verify the worker publishes the manifest last.

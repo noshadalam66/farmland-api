@@ -38,7 +38,8 @@
           "description": "Urban land–Sirdrak complex, 2 to 50 percent slopes",
           "referenceLatitude": 37.7598,
           "referenceLongitude": -122.499
-        }
+        },
+        "biome": "Coastal"
       },
       "center": {
         "latitude": 37.7598,
@@ -82,7 +83,8 @@
           "description": "Red Bluff–Xerorthents, dredge tailings, complex, 2 to 50 percent slopes",
           "referenceLatitude": 38.644,
           "referenceLongitude": -121.18
-        }
+        },
+        "biome": "Temperate countryside"
       },
       "center": {
         "latitude": 38.644,
@@ -137,6 +139,163 @@
           "attribution": "ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)",
           "license": "CC BY 4.0",
           "resolutionMeters": 10
+        },
+        "biome": "River valley"
+      }
+    },
+    {
+      "id": "tucson-desert",
+      "center": {
+        "latitude": 32.14,
+        "longitude": -110.94
+      },
+      "bounds": {
+        "south": 32.12,
+        "west": -110.96,
+        "north": 32.16,
+        "east": -110.92
+      },
+      "source": "tucson-desert/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n33w111_20240401",
+      "water": {
+        "source": "tucson-desert/water/tl_2024_04019_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_04019_areawater"
+      },
+      "landCover": {
+        "source": "tucson-desert/land-cover.tif",
+        "sourceId": "ESA-WorldCover-2021-v200/N30W111"
+      },
+      "parcelSoil": {
+        "source": "tucson-desert/soil.geojson",
+        "sourceId": "USDA-NRCS-SSURGO/Tucson-2026-12-02"
+      },
+      "geography": {
+        "label": "Tucson desert, Arizona",
+        "biome": "Arid",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        },
+        "landCover": {
+          "attribution": "ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)",
+          "license": "CC BY 4.0",
+          "resolutionMeters": 10
+        },
+        "climate": {
+          "sourceId": "NOAA-NCEI-Normals/USW00023160",
+          "station": "Tucson International Airport, Arizona",
+          "period": "1991–2020",
+          "annualMeanCelsius": 21.4,
+          "annualPrecipitationMm": 269.5
+        }
+      }
+    },
+    {
+      "id": "truckee-highland",
+      "center": {
+        "latitude": 39.33,
+        "longitude": -120.17
+      },
+      "bounds": {
+        "south": 39.31,
+        "west": -120.19,
+        "north": 39.35,
+        "east": -120.15
+      },
+      "source": "truckee-highland/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n40w121_20250514",
+      "water": {
+        "source": "truckee-highland/water/tl_2024_06057_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_06057_areawater"
+      },
+      "landCover": {
+        "source": "truckee-highland/land-cover.tif",
+        "sourceId": "ESA-WorldCover-2021-v200/N39W123"
+      },
+      "parcelSoil": {
+        "source": "truckee-highland/soil.geojson",
+        "sourceId": "USDA-NRCS-SSURGO/truckee-highland-2026-12-02"
+      },
+      "geography": {
+        "label": "Truckee highland, California",
+        "biome": "Mountain and highland",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        },
+        "landCover": {
+          "attribution": "ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)",
+          "license": "CC BY 4.0",
+          "resolutionMeters": 10
+        },
+        "climate": {
+          "sourceId": "NOAA-NCEI-Normals/USC00048758",
+          "station": "Tahoe City, California",
+          "period": "1991–2020",
+          "annualMeanCelsius": 6.6,
+          "annualPrecipitationMm": 845.3
+        }
+      }
+    },
+    {
+      "id": "hilo-tropical",
+      "center": {
+        "latitude": 19.7,
+        "longitude": -155.09
+      },
+      "bounds": {
+        "south": 19.68,
+        "west": -155.11,
+        "north": 19.72,
+        "east": -155.07
+      },
+      "source": "hilo-tropical/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n20w156_20250611",
+      "water": {
+        "source": "hilo-tropical/water/tl_2024_15001_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_15001_areawater"
+      },
+      "landCover": {
+        "source": "hilo-tropical/land-cover.tif",
+        "sourceId": "ESA-WorldCover-2021-v200/N18W156"
+      },
+      "parcelSoil": {
+        "source": "hilo-tropical/soil.geojson",
+        "sourceId": "USDA-NRCS-SSURGO/hilo-tropical-2026-12-02"
+      },
+      "geography": {
+        "label": "Hilo tropical, Hawaii",
+        "biome": "Tropical",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        },
+        "landCover": {
+          "attribution": "ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)",
+          "license": "CC BY 4.0",
+          "resolutionMeters": 10
+        },
+        "climate": {
+          "sourceId": "NOAA-NCEI-Normals/USW00021504",
+          "station": "Hilo International Airport, Hawaii",
+          "period": "1991–2020",
+          "annualMeanCelsius": 23.3,
+          "annualPrecipitationMm": 3057.9
         }
       }
     }

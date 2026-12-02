@@ -217,7 +217,7 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
-  const { regions: [sfExample, lakeExample, riverExample] } = JSON.parse(await readFile(
+  const { regions: [sfExample, lakeExample, riverExample, tucsonExample, truckeeExample, hiloExample] } = JSON.parse(await readFile(
     new URL('../deploy/terrain-regions.example.json', import.meta.url), 'utf8',
   ));
   const geography = sfExample.geography;
@@ -255,7 +255,17 @@ test('a selected world serves real terrain to a second session of the same accou
     landCover: { ...riverExample.landCover, source: join(riverRoot, 'land-cover.tif') },
     parcelSoil: { ...riverExample.parcelSoil, source: join(riverRoot, 'soil.geojson') },
   } : null;
-  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east, lake, river].filter(Boolean) }));
+  const exampleWithRoot = (example, root) => root ? {
+    ...example,
+    source: join(root, 'elevation.tif'),
+    water: { ...example.water, source: join(root, 'water', example.water.source.split('/').at(-1)) },
+    landCover: { ...example.landCover, source: join(root, 'land-cover.tif') },
+    parcelSoil: { ...example.parcelSoil, source: join(root, 'soil.geojson') },
+  } : null;
+  const tucson = exampleWithRoot(tucsonExample, process.env.TEST_TERRAIN_TUCSON_ROOT);
+  const truckee = exampleWithRoot(truckeeExample, process.env.TEST_TERRAIN_TRUCKEE_ROOT);
+  const hilo = exampleWithRoot(hiloExample, process.env.TEST_TERRAIN_HILO_ROOT);
+  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east, lake, river, tucson, truckee, hilo].filter(Boolean) }));
   const config = { root, ...await readTerrainSourceConfig({
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
@@ -293,7 +303,7 @@ test('a selected world serves real terrain to a second session of the same accou
     headers: token ? { authorization: `Bearer ${token}` } : {},
   });
   const pilot = process.env.TEST_TERRAIN_PILOT ?? 'san-francisco';
-  const expectedRegion = { 'san-francisco': west, 'lake-natoma': lake, 'sacramento-river': river }[pilot];
+  const expectedRegion = { 'san-francisco': west, 'lake-natoma': lake, 'sacramento-river': river, 'tucson-desert': tucson, 'truckee-highland': truckee, 'hilo-tropical': hilo }[pilot];
   assert.ok(expectedRegion, 'Configure datasets for the selected pilot.');
   const supported = { ...expectedRegion.center, areaKm2: 9, sideMeters: 2500 };
   const regions = (await get('/v1/world/regions')).json().regions;
@@ -355,7 +365,8 @@ test('a selected world serves real terrain to a second session of the same accou
     assert.ok(tile.overview.maxElevationMeters <= manifest.overview.maxElevationMeters);
     assert.ok(tile.overview.waterPercent >= 0 && tile.overview.waterPercent <= 100);
   }
-  assert.ok(new Set(manifest.chunks.map((tile) => tile.overview.waterPercent)).size > 1);
+  if (manifest.overview.waterPercent > 0)
+    assert.ok(new Set(manifest.chunks.map((tile) => tile.overview.waterPercent)).size > 1);
   assert.equal(manifest.sideMeters, 2500);
   assert.equal(manifest.sampleSpacingMeters, 2500 / 96);
   assert.deepEqual(manifest.northwestMeters, { east: -1250, north: 1250 });
@@ -403,7 +414,7 @@ test('a selected world serves real terrain to a second session of the same accou
     for (const value of water.rawPayload) waterValues.add(value);
   }
   assert.ok(heights.size > 1);
-  assert.deepEqual(waterValues, new Set([0, 1]));
+  assert.deepEqual(waterValues, new Set(manifest.overview.waterPercent > 0 ? [0, 1] : [0]));
   assert.equal((await terrain('manifest.json', 'other-account')).statusCode, 404);
 
   assert.equal((await get('/v1/world/parcels', 'other-account')).statusCode, 404);
@@ -420,8 +431,12 @@ test('a selected world serves real terrain to a second session of the same accou
     assert.ok(land.parcels.every((parcel) => parcel.nearestRoadMeters === undefined));
   }
   const waterDistances = land.parcels.map((parcel) => parcel.nearestWaterSampleMeters);
-  assert.ok(waterDistances.every((distance) => Number.isFinite(distance) && distance >= 0));
-  assert.ok(new Set(waterDistances).size > 1);
+  if (manifest.overview.waterPercent > 0) {
+    assert.ok(waterDistances.every((distance) => Number.isFinite(distance) && distance >= 0));
+    assert.ok(new Set(waterDistances).size > 1);
+  } else {
+    assert.ok(waterDistances.every((distance) => distance === null));
+  }
   if (expectedRegion.parcelSoil) {
     const mapped = land.parcels.filter(({ soil }) => soil);
     assert.ok(mapped.length > 0);

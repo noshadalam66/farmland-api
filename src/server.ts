@@ -1,3 +1,4 @@
+import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
 import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -27,6 +28,8 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
+  terrainStorage: process.env.TERRAIN_STORAGE_BUCKET
+    ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined,
   terrainLinks: process.env.TERRAIN_SIGNING_KEY
     ? createTerrainLinks(Buffer.from(process.env.TERRAIN_SIGNING_KEY, 'base64url')) : undefined,
   terrainPreview,

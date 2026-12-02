@@ -2,7 +2,7 @@ locals {
   name       = "farmland-${var.environment}"
   production = var.environment == "production"
   apis = toset([
-    "artifactregistry.googleapis.com", "cloudscheduler.googleapis.com", "compute.googleapis.com", "iam.googleapis.com",
+    "artifactregistry.googleapis.com", "cloudscheduler.googleapis.com", "compute.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com",
     "monitoring.googleapis.com", "run.googleapis.com", "secretmanager.googleapis.com", "servicenetworking.googleapis.com",
     "sqladmin.googleapis.com", "storage.googleapis.com",
   ])

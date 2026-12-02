@@ -1,3 +1,4 @@
+import type { TerrainStorage } from './terrain-storage.js';
 import { registerTerrainDownload, type TerrainLinks } from './terrain-links.js';
 import { randomUUID } from 'node:crypto';
 import { bakeryActions } from './bakery.js';
@@ -21,6 +22,7 @@ type FarmServices = {
   profileStore?: ProfileStore;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
+  terrainStorage?: Pick<TerrainStorage, 'links'>;
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
@@ -127,7 +129,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));
-    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks);
+    if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks, services.terrainStorage);
     farmApi.post<{ Body: { event: 'farm_opened'; platform: 'web' | 'android' | 'ios' } }>('/analytics', {
       bodyLimit: 256,
       attachValidation: true,

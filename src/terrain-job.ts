@@ -1,3 +1,4 @@
+import type { TerrainStorage } from './terrain-storage.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
@@ -15,7 +16,7 @@ type TerrainLease = {
   sideMeters: number | null;
 };
 
-export type TerrainJobConfig = TerrainSourceConfig & { root: string };
+export type TerrainJobConfig = TerrainSourceConfig & { root: string; terrainStorage?: Pick<TerrainStorage, 'publish'> };
 
 const run = promisify(execFile);
 
@@ -59,6 +60,14 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
     } catch (error) {
       const exitCode = (error as { code?: number | string }).code;
       failureCode = exitCode === 3 ? 'terrain_outside_coverage' : 'terrain_export_failed';
+    }
+  }
+
+  if (!failureCode && config.terrainStorage) {
+    try {
+      await config.terrainStorage.publish(job.worldId, job.leaseId, output);
+    } catch {
+      console.warn(JSON.stringify({ event: 'terrain_cloud_publish_failed', artifactId: job.leaseId }));
     }
   }
 

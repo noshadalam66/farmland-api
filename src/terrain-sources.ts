@@ -6,6 +6,7 @@ type DatasetDetails = { attribution: string; license: string; resolutionMeters?:
 type TerrainGeography = {
   regionId: string;
   label: string;
+  biome?: string;
   elevation: DatasetDetails;
   water?: DatasetDetails;
   roads?: DatasetDetails;
@@ -173,6 +174,7 @@ async function parseRegion(value: unknown, folder: string): Promise<TerrainRegio
     geography = {
       regionId: id,
       label: text(metadata.label, 'label'),
+      biome: metadata.biome === undefined ? undefined : text(metadata.biome, 'biome'),
       climate: climateProfile(metadata.climate),
       soil: soilProfile(metadata.soil),
       elevation: datasetDetails(metadata.elevation),
