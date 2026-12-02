@@ -322,3 +322,12 @@ The authenticated `POST /v1/analytics` accepts only the opt-in `farm_opened`
 event and a platform label. The client sends no additional event fields.
 Group `opt_in_client_event` log entries by platform to view opt-in opens.
 The event counts represent opens, including repeat visits.
+
+### Phase 10 crop queue
+
+Apply database migration 000028 before deploying. On an occupied starter
+or expansion plot, send `queue_crop` with the crop code to set or replace
+its next crop. Send `clear_crop_queue` to clear it. Both use the regular
+command ID, revision, and optional plot ID. The queued crop starts from
+server time when the current crop is harvested. A retry returns the
+original harvest receipt and cannot award another unit or restart the timer.
