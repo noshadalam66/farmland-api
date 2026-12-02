@@ -52,9 +52,10 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(initial.revision, 0);
   assert.equal((await submit('web', { commandId: randomUUID(), expectedRevision: 0,
     action: 'buy_bakery' })).json().code, 'bakery_requires_mill');
+  const winter = [0, 1, 11].includes(new Date(initial.serverTime).getUTCMonth());
   assert.deepEqual(initial.cropGrowthMilliseconds, {
     wheat: 60_000, corn: 90_000, rice: 120_000, vegetables: 45_000, potato: 75_000,
-    barley: 105_000, soybean: 135_000, cotton: 150_000, sugarcane: 165_000, fruit: 180_000,
+    barley: 105_000, soybean: 135_000, cotton: winter ? 180_000 : 150_000, sugarcane: winter ? 198_000 : 165_000, fruit: 180_000,
   });
   assert.equal(initial.plot, null);
   assert.deepEqual(initial.starterParcel, { owned: false, price: 5, voucherBalance: 5 });
@@ -646,5 +647,47 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.deepEqual((await submit('ios', hire)).json(), hired);
   assert.deepEqual((await load('android')).json().expansion.plot, hired.expansion.plot);
   assert.equal((await sendField('hire_farmhand', hired.revision, { plotId: 'expansion' }, 409)).code, 'farmhand_used');
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = '2024-07-01T00:00:00Z',
+    ready_at = now() + interval '60 seconds', soil_nutrients = 60 WHERE player_uid = $1`, [playerUid]);
+  const infested = (await load('android')).json();
+  assert.equal(infested.expansion.plot.condition.season, 'summer');
+  assert.equal(infested.expansion.plot.condition.pestActive, true);
+  assert.equal(infested.returnSummary.treatablePlots, 1);
+  assert.equal(infested.returnSummary.offlineExpenses, 0);
+  const treat = fieldCommand(infested.revision, 'treat_pests', { plotId: 'expansion' });
+  const treatedResponse = await submit('ios', treat);
+  assert.equal(treatedResponse.statusCode, 200, treatedResponse.body);
+  const treated = treatedResponse.json();
+  assert.equal(treated.expansion.plot.condition.pestActive, false);
+  assert.equal(treated.expansion.plot.condition.health, infested.expansion.plot.condition.health + 25);
+  assert.deepEqual((await submit('android', treat)).json(), treated);
+  assert.deepEqual((await load('web')).json().expansion.plot.condition, treated.expansion.plot.condition);
+  assert.equal((await sendField('treat_pests', treated.revision, { plotId: 'expansion' }, 409)).code, 'no_active_pests');
+
+  await pool.query('UPDATE starter_farms SET coins = 25 WHERE player_uid = $1', [playerUid]);
+  const tractorPurchase = fieldCommand(treated.revision, 'buy_tractor');
+  const tractorResponse = await submit('web', tractorPurchase);
+  assert.equal(tractorResponse.statusCode, 200, tractorResponse.body);
+  const equipped = tractorResponse.json();
+  assert.equal(equipped.tractor.owned, true);
+  assert.equal(equipped.wallet.coins, 25 - equipped.tractor.price);
+  assert.equal(equipped.expansion.plot.readyAt, treated.expansion.plot.readyAt);
+  assert.deepEqual((await submit('ios', tractorPurchase)).json(), equipped);
+  await pool.query(`UPDATE farm_expansion_plots SET ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  const regrowth = await sendField('harvest', equipped.revision, { plotId: 'expansion' });
+  assert.equal(Date.parse(regrowth.expansion.plot.readyAt) - Date.parse(regrowth.expansion.plot.plantedAt), 72_000);
+  assert.equal((await load('android')).json().tractor.owned, true);
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '90 days',
+    ready_at = now() - interval '89 days' WHERE player_uid = $1`, [playerUid]);
+  const longAbsence = (await load('ios')).json();
+  assert.deepEqual(longAbsence.inventory, regrowth.inventory);
+  assert.equal(longAbsence.wallet.coins, regrowth.wallet.coins);
+  const harvestAfterAbsence = await sendField('harvest', longAbsence.revision, { plotId: 'expansion' });
+  assert.equal(harvestAfterAbsence.inventory.fruit - longAbsence.inventory.fruit,
+    longAbsence.expansion.plot.expectedYield ?? 1);
+  assert.equal((await sendField('harvest', harvestAfterAbsence.revision, { plotId: 'expansion' }, 409)).code,
+    'crop_not_ready');
 
 });
