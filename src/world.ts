@@ -1,6 +1,5 @@
 import { loadWorldParcels } from './world-parcels.js';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { sendTerrainFile, terrainLinkSeconds, type TerrainLinks } from './terrain-links.js';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import type { createTerrainPreview, PreviewArea } from './terrain-preview.js';
@@ -107,7 +106,7 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>) {
+export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks) {
   if (preview) {
     api.post<{ Body: PreviewArea }>('/world/preview', {
       schema: { body: {
@@ -134,6 +133,22 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       return land ?? reply.code(404).send({ code: 'world_parcels_unavailable' });
     });
 
+    if (links) {
+      api.get('/world/terrain-links', async (request, reply) => {
+        const artifact = await store.loadArtifact(request.playerUid);
+        if (!artifact) return reply.code(404).send({ code: 'terrain_not_found' });
+        const names = ['manifest.json'];
+        const axis = Math.sqrt(artifact.areaKm2);
+        for (let y = 0; y < axis; y++) {
+          for (let x = 0; x < axis; x++) names.push(`height-${x}-${y}.f32`, `water-${x}-${y}.u8`);
+        }
+        return {
+          expiresInSeconds: terrainLinkSeconds,
+          assets: Object.fromEntries(names.map((name) => [name, links.issue(artifact.worldId, artifact.artifactId, name)])),
+        };
+      });
+    }
+
     api.get<{ Params: { filename: string } }>('/world/terrain/:filename', async (request, reply) => {
       const artifact = await store.loadArtifact(request.playerUid);
       const { filename } = request.params;
@@ -145,16 +160,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
         return reply.code(404).send({ code: 'terrain_not_found' });
       }
 
-      const path = join(terrainRoot, artifact.worldId, artifact.artifactId, filename);
-      try {
-        const contents = await readFile(path);
-        const type = filename === 'manifest.json' ? 'application/json' : 'application/octet-stream';
-        return reply.type(type).send(contents);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        if (waterFile) return reply.code(404).send({ code: 'terrain_not_found' });
-        return reply.code(503).send({ code: 'terrain_unavailable' });
-      }
+      return sendTerrainFile(reply, terrainRoot, artifact, filename);
     });
   }
 

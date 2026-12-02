@@ -177,3 +177,67 @@ identifiers and values.
 
 Sources: [NOAA station normals](https://www.ncei.noaa.gov/data/normals-annualseasonal/1991-2020/access/)
 and [USDA NRCS Soil Data Access](https://sdmdataaccess.sc.egov.usda.gov/).
+
+### Parcel-level soil map units
+
+To prepare USDA soil polygons independently of world generation, run the
+following from the API checkout. Use a dated filename or release in the
+source identifier so changes to the input remain traceable.
+
+```sh
+python3 workers/terrain/prepare_ssurgo.py sf-soil.geojson -122.53 37.73 -122.46 37.79
+python3 workers/terrain/prepare_ssurgo.py lake-soil.geojson -121.21 38.60 -121.13 38.68
+```
+
+Put the file in the catalog dataset directory. Configure `parcelSoil.source`
+with its relative path and `parcelSoil.sourceId` with the versioned dataset
+identifier. The exporter stores the USDA map-unit key and name at the
+parcel center alongside the source identifier. Conflicting or uncovered
+centers are reported as unknown. Saved worlds retain their generated
+results. Soil eligibility and gameplay effects are outside this lookup.
+
+### Sacramento River pilot and region picker
+
+To prepare the third pilot entry, run the following from the host dataset
+directory after preparing Lake Natoma. Run the last command from the same
+directory, with `API_CHECKOUT` pointing to the API source checkout.
+
+```sh
+mkdir -p sacramento-river/yolo
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -121.55 38.59 -121.46 38.51 -co COMPRESS=DEFLATE \
+  /vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n39w122/USGS_13_n39w122_20250520.tif \
+  sacramento-river/elevation.tif
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=25 gdal_translate \
+  -projwin -121.55 38.59 -121.46 38.51 -co COMPRESS=DEFLATE \
+  /vsicurl/https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N36W123_Map.tif \
+  sacramento-river/land-cover.tif
+curl -fL https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER/tl_2024_06113_areawater.zip \
+  -o sacramento-river/yolo/water.zip
+unzip sacramento-river/yolo/water.zip -d sacramento-river/yolo
+ogr2ogr -nln water sacramento-river/water.gpkg lake-natoma/water/tl_2024_06067_areawater.shp
+ogr2ogr -update -append -nln water sacramento-river/water.gpkg sacramento-river/yolo/tl_2024_06113_areawater.shp
+python3 "$API_CHECKOUT/workers/terrain/prepare_ssurgo.py" sacramento-river/soil.geojson -121.55 38.51 -121.46 38.59
+```
+
+The region picker uses the authenticated `GET /v1/world/regions` listing.
+A catalog entry can declare a `center` with latitude and longitude.
+Otherwise the bounds midpoint is used. Preview the requested footprint to
+confirm coverage. A single-source deployment can continue using manual
+coordinates.
+
+### Signed terrain downloads
+
+Set `TERRAIN_SIGNING_KEY` to at least 32 cryptographically random bytes
+encoded as base64url. Keep the value in the server's secret configuration
+and use the same value across API replicas. With the key enabled, an
+authenticated account can request `/v1/world/terrain-links` for its ready
+world. Each link grants access to one asset for 120 seconds and carries
+no account credentials. Treat issued links as credentials and omit their
+paths from infrastructure access logs. Rotating the key invalidates
+previously issued links.
+
+Links stream through the API from the existing terrain directory. The
+normal authenticated file route is available if the signer is disabled
+or a link expires. The endpoint uses `Cache-Control: no-store`. Live
+storage/CDN delivery requires a separate deployment integration.

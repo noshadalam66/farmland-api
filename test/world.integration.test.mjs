@@ -1,3 +1,4 @@
+import { createTerrainLinks } from '../dist/terrain-links.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
 import { WorldStore } from '../dist/world.js';
 import { createTerrainPreview } from '../dist/terrain-preview.js';
-import { readTerrainSourceConfig } from '../dist/terrain-sources.js';
+import { readTerrainSourceConfig, terrainRegionOptions } from '../dist/terrain-sources.js';
 import { processTerrainJob } from '../dist/terrain-job.js';
 
 test('world selection is private, bounded, and safe to retry', async (t) => {
@@ -216,42 +217,56 @@ test('a selected world serves real terrain to a second session of the same accou
   const root = await mkdtemp(join(tmpdir(), 'farmland-real-terrain-'));
   const uid = randomUUID();
   const catalog = join(root, 'regions.json');
-  const { regions: [sfExample, lakeExample] } = JSON.parse(await readFile(
+  const { regions: [sfExample, lakeExample, riverExample] } = JSON.parse(await readFile(
     new URL('../deploy/terrain-regions.example.json', import.meta.url), 'utf8',
   ));
   const geography = sfExample.geography;
   const readLandCover = (source) => source ? { source, sourceId: 'ESA-WorldCover-2021-v200' } : undefined;
+  const readSoils = (source) => source ? { source, sourceId: 'USDA-NRCS-SSURGO/test-cutout' } : undefined;
   const readRoads = (source) => source ? { source, sourceId: 'Census-TIGER-2024-roads' } : undefined;
   const west = {
-    id: 'west', bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
+    id: 'west', center: sfExample.center, bounds: { south: 37.74, west: -122.53, north: 37.78, east: -122.493 },
     source: realSource, sourceId: 'USGS-3DEP', geography,
     roads: readRoads(process.env.TEST_TERRAIN_ROADS_SOURCE),
+    parcelSoil: readSoils(process.env.TEST_TERRAIN_PARCEL_SOIL),
     landCover: readLandCover(process.env.TEST_TERRAIN_LAND_COVER),
     water: { source: realWater, sourceId: 'Census-TIGER-2024' },
   };
   const lake = process.env.TEST_TERRAIN_SECOND_SOURCE && process.env.TEST_TERRAIN_SECOND_WATER_SOURCE
     ? {
         roads: readRoads(process.env.TEST_TERRAIN_SECOND_ROADS_SOURCE),
+        parcelSoil: readSoils(process.env.TEST_TERRAIN_SECOND_PARCEL_SOIL),
         landCover: readLandCover(process.env.TEST_TERRAIN_SECOND_LAND_COVER),
-        id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
+        center: lakeExample.center, id: 'lake-natoma', bounds: { south: 38.62, west: -121.19, north: 38.66, east: -121.15 },
         geography: lakeExample.geography,
         source: process.env.TEST_TERRAIN_SECOND_SOURCE,
         sourceId: 'USGS-3DEP/USGS_13_n39w122_20250520',
         water: { source: process.env.TEST_TERRAIN_SECOND_WATER_SOURCE, sourceId: 'TIGER2024/tl_2024_06067_areawater' },
       } : null;
   const east = {
-    ...west, id: 'east', sourceId: 'USGS-3DEP/east-fixture',
+    ...west, id: 'east', center: { latitude: 37.7598, longitude: -122.487 }, sourceId: 'USGS-3DEP/east-fixture',
     bounds: { ...west.bounds, west: -122.493, east: -122.47 },
   };
-  await writeFile(catalog, JSON.stringify({ version: 1, regions: lake ? [west, east, lake] : [west, east] }));
+  const riverRoot = process.env.TEST_TERRAIN_RIVER_ROOT;
+  const river = riverRoot ? {
+    ...riverExample,
+    source: join(riverRoot, 'elevation.tif'),
+    water: { ...riverExample.water, source: join(riverRoot, 'water.gpkg') },
+    landCover: { ...riverExample.landCover, source: join(riverRoot, 'land-cover.tif') },
+    parcelSoil: { ...riverExample.parcelSoil, source: join(riverRoot, 'soil.geojson') },
+  } : null;
+  await writeFile(catalog, JSON.stringify({ version: 1, regions: [west, east, lake, river].filter(Boolean) }));
   const config = { root, ...await readTerrainSourceConfig({
     TERRAIN_REGION_CATALOG: catalog, TERRAIN_PYTHON: process.env.TERRAIN_PYTHON,
   }) };
+  let now = Date.now();
   const app = createApp({
     store: new FarmStore(pool, root),
     worldStore: new WorldStore(pool),
     terrainRoot: root,
+    terrainLinks: createTerrainLinks(Buffer.alloc(32, 5), () => now),
     terrainPreview: createTerrainPreview(config),
+    terrainRegions: terrainRegionOptions(config),
     verifyToken: async (token) => ({ uid: token === 'other-account' ? randomUUID() : uid }),
   });
   t.after(async () => {
@@ -277,14 +292,14 @@ test('a selected world serves real terrain to a second session of the same accou
     method: 'POST', url: '/v1/world/preview', payload,
     headers: token ? { authorization: `Bearer ${token}` } : {},
   });
-  const useLake = process.env.TEST_TERRAIN_PILOT === 'lake-natoma';
-  assert.ok(!useLake || lake, 'Set both second-region datasets to test Lake Natoma.');
-  const expectedRegion = useLake ? lake : west;
-  const supported = {
-    latitude: useLake ? 38.644 : 37.7598,
-    longitude: useLake ? -121.18 : -122.499,
-    areaKm2: 9, sideMeters: 2500,
-  };
+  const pilot = process.env.TEST_TERRAIN_PILOT ?? 'san-francisco';
+  const expectedRegion = { 'san-francisco': west, 'lake-natoma': lake, 'sacramento-river': river }[pilot];
+  assert.ok(expectedRegion, 'Configure datasets for the selected pilot.');
+  const supported = { ...expectedRegion.center, areaKm2: 9, sideMeters: 2500 };
+  const regions = (await get('/v1/world/regions')).json().regions;
+  assert.deepEqual(regions.find((entry) => entry.id === expectedRegion.id), {
+    id: expectedRegion.id, label: expectedRegion.geography.label, center: expectedRegion.center,
+  });
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
   const previewed = await preview(supported);
@@ -318,6 +333,21 @@ test('a selected world serves real terrain to a second session of the same accou
   const response = await terrain('manifest.json');
   assert.equal(response.statusCode, 200);
   const manifest = response.json();
+  const issue = await get('/v1/world/terrain-links');
+  assert.equal(issue.statusCode, 200);
+  assert.equal((await get('/v1/world/terrain-links', 'other-account')).statusCode, 404);
+  const { assets, expiresInSeconds } = issue.json();
+  const signedManifest = await app.inject({ url: assets['manifest.json'] });
+  assert.equal(signedManifest.statusCode, 200);
+  assert.equal(signedManifest.headers['cache-control'], 'no-store');
+  assert.deepEqual(signedManifest.rawPayload, response.rawPayload);
+  const ticket = assets['manifest.json'];
+  const tampered = ticket.slice(0, -1) + (ticket.endsWith('A') ? 'B' : 'A');
+  assert.equal((await app.inject({ url: tampered })).statusCode, 404);
+  now += expiresInSeconds * 1000;
+  assert.equal((await app.inject({ url: ticket })).statusCode, 404);
+  assert.equal((await terrain('manifest.json')).statusCode, 200);
+
   assert.deepEqual(manifest.center, { latitude: selection.latitude, longitude: selection.longitude });
   assert.equal(manifest.chunks.length, 9);
   for (const tile of manifest.chunks) {
@@ -392,6 +422,15 @@ test('a selected world serves real terrain to a second session of the same accou
   const waterDistances = land.parcels.map((parcel) => parcel.nearestWaterSampleMeters);
   assert.ok(waterDistances.every((distance) => Number.isFinite(distance) && distance >= 0));
   assert.ok(new Set(waterDistances).size > 1);
+  if (expectedRegion.parcelSoil) {
+    const mapped = land.parcels.filter(({ soil }) => soil);
+    assert.ok(mapped.length > 0);
+    assert.ok(new Set(mapped.map(({ soil }) => soil.mapUnitId)).size > 1);
+    assert.ok(mapped.every(({ soil }) => soil.sourceId === expectedRegion.parcelSoil.sourceId && soil.mapUnitName));
+    assert.deepEqual(land.parcels.map(({ soil }) => soil), manifest.parcels.map(({ soil }) => soil));
+  } else {
+    assert.ok(land.parcels.every(({ soil }) => soil === undefined));
+  }
   const available = land.parcels.find((parcel) => parcel.eligible);
   assert.ok(available, 'Pilot world should have a dry expansion parcel.');
   const command = (revision, action, parcelCode) =>

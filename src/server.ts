@@ -1,3 +1,4 @@
+import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
@@ -7,7 +8,7 @@ import { createApp } from './app.js';
 import { FarmStore } from './farm.js';
 import { LeaderboardStore } from './leaderboard.js';
 import { ProfileStore } from './profile.js';
-import { readTerrainSourceConfig } from './terrain-sources.js';
+import { readTerrainSourceConfig, terrainRegionOptions } from './terrain-sources.js';
 import { createTerrainPreview } from './terrain-preview.js';
 import { WorldStore } from './world.js';
 
@@ -26,7 +27,10 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
+  terrainLinks: process.env.TERRAIN_SIGNING_KEY
+    ? createTerrainLinks(Buffer.from(process.env.TERRAIN_SIGNING_KEY, 'base64url')) : undefined,
   terrainPreview,
+  terrainRegions: sources ? terrainRegionOptions(sources) : [],
   checkReady: async () => {
     await pool.query('SELECT 1 FROM starter_farms LIMIT 1');
     if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);

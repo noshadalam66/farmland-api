@@ -23,12 +23,22 @@ export type TerrainSource = {
   water?: { source: string; sourceId: string };
   roads?: { source: string; sourceId: string };
   landCover?: { source: string; sourceId: string };
+  parcelSoil?: { source: string; sourceId: string };
   geography?: TerrainGeography;
 };
 type Bounds = { south: number; west: number; north: number; east: number };
-export type TerrainRegion = TerrainSource & { id: string; bounds: Bounds };
+type RegionCenter = { latitude: number; longitude: number };
+export type TerrainRegion = TerrainSource & { id: string; bounds: Bounds; center: RegionCenter };
 export type TerrainSourceConfig = { python: string; exporter: string } &
   (TerrainSource | { regions: TerrainRegion[] });
+
+export type RegionOption = { id: string; label: string; center: RegionCenter };
+export function terrainRegionOptions(config: TerrainSourceConfig): RegionOption[] {
+  if (!('regions' in config)) return [];
+  return config.regions
+    .filter((region) => selectTerrainSource(config, region.center.latitude, region.center.longitude) === region)
+    .map(({ id, center, geography }) => ({ id, center, label: geography?.label ?? id }));
+}
 
 export function selectTerrainSource(config: TerrainSourceConfig, latitude: number, longitude: number) {
   if (!('regions' in config)) return config;
@@ -95,6 +105,7 @@ export function geographyArguments(source: TerrainSource): string[] {
   return [
     ...(source.geography ? ['--geography-json', JSON.stringify(source.geography)] : []),
     ...(source.landCover ? ['--land-cover-source', source.landCover.source, '--land-cover-source-id', source.landCover.sourceId] : []),
+    ...(source.parcelSoil ? ['--parcel-soil-source', source.parcelSoil.source, '--parcel-soil-source-id', source.parcelSoil.sourceId] : []),
     ...(source.roads ? ['--road-source', source.roads.source, '--road-source-id', source.roads.sourceId] : []),
   ];
 }
@@ -128,12 +139,31 @@ async function parseRegion(value: unknown, folder: string): Promise<TerrainRegio
     source: resolve(folder, text(value.landCover.source, 'landCover.source')),
     sourceId: text(value.landCover.sourceId, 'landCover.sourceId'),
   } : undefined;
+  if (value.parcelSoil !== undefined && !isObject(value.parcelSoil))
+    throw new Error('Parcel soil must provide a dataset path and identifier.');
+  const parcelSoil = value.parcelSoil ? {
+    source: resolve(folder, text(value.parcelSoil.source, 'parcelSoil.source')),
+    sourceId: text(value.parcelSoil.sourceId, 'parcelSoil.sourceId'),
+  } : undefined;
   const source = resolve(folder, text(value.source, 'source'));
   await access(source);
   if (water) await access(water.source);
   if (roads) await access(roads.source);
   if (landCover) await access(landCover.source);
+  if (parcelSoil) await access(parcelSoil.source);
   const id = text(value.id, 'id');
+  if (value.center !== undefined && !isObject(value.center))
+    throw new Error('A terrain region center must provide latitude and longitude.');
+  const center = value.center ? {
+    latitude: coordinate(value.center.latitude, 80, 'center.latitude'),
+    longitude: coordinate(value.center.longitude, 180, 'center.longitude'),
+  } : {
+    latitude: (bounds.south + bounds.north) / 2,
+    longitude: (bounds.west + bounds.east) / 2,
+  };
+  if (center.latitude < bounds.south || center.latitude > bounds.north ||
+      center.longitude < bounds.west || center.longitude >= bounds.east)
+    throw new Error('The terrain region center must lie inside its bounds.');
   const metadata = value.geography;
   let geography: TerrainGeography | undefined;
   if (metadata !== undefined) {
@@ -151,7 +181,7 @@ async function parseRegion(value: unknown, folder: string): Promise<TerrainRegio
       landCover: metadata.landCover === undefined ? undefined : datasetDetails(metadata.landCover),
     };
   }
-  return { id, bounds, source, sourceId: text(value.sourceId, 'sourceId'), water, roads, landCover, geography };
+  return { id, bounds, center, source, sourceId: text(value.sourceId, 'sourceId'), water, roads, landCover, parcelSoil, geography };
 }
 
 export async function readTerrainSourceConfig(env: NodeJS.ProcessEnv): Promise<TerrainSourceConfig | undefined> {

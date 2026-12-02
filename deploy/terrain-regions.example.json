@@ -39,6 +39,10 @@
           "referenceLatitude": 37.7598,
           "referenceLongitude": -122.499
         }
+      },
+      "center": {
+        "latitude": 37.7598,
+        "longitude": -122.499
       }
     },
     {
@@ -78,6 +82,61 @@
           "description": "Red Bluff–Xerorthents, dredge tailings, complex, 2 to 50 percent slopes",
           "referenceLatitude": 38.644,
           "referenceLongitude": -121.18
+        }
+      },
+      "center": {
+        "latitude": 38.644,
+        "longitude": -121.18
+      }
+    },
+    {
+      "id": "sacramento-river",
+      "center": {
+        "latitude": 38.55,
+        "longitude": -121.5
+      },
+      "bounds": {
+        "south": 38.53,
+        "west": -121.53,
+        "north": 38.57,
+        "east": -121.48
+      },
+      "source": "sacramento-river/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n39w122_20250520",
+      "water": {
+        "source": "sacramento-river/water.gpkg",
+        "sourceId": "TIGER2024/AreaWater-06067-06113"
+      },
+      "landCover": {
+        "source": "sacramento-river/land-cover.tif",
+        "sourceId": "ESA-WorldCover-2021-v200/N36W123"
+      },
+      "parcelSoil": {
+        "source": "sacramento-river/soil.geojson",
+        "sourceId": "USDA-NRCS-SSURGO/Sacramento-River-2026-12-01"
+      },
+      "geography": {
+        "label": "Sacramento River, California",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        },
+        "climate": {
+          "sourceId": "NOAA-NCEI-Normals/USW00023271",
+          "station": "Sacramento 5 ESE, California",
+          "period": "1991–2020",
+          "annualMeanCelsius": 17.4,
+          "annualPrecipitationMm": 487.7
+        },
+        "landCover": {
+          "attribution": "ESA WorldCover 2021 consortium. Contains modified Copernicus Sentinel data (2021)",
+          "license": "CC BY 4.0",
+          "resolutionMeters": 10
         }
       }
     }
