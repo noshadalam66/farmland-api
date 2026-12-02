@@ -30,7 +30,7 @@ export type FarmCommand = {
   | { action: 'plant_both'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'harvest_both'; species?: never; animalId?: never; crop?: never; plotId?: never }
   | { action: 'queue_crop'; species?: never; animalId?: never; crop: Crop; plotId?: PlotId }
-  | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
+  | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_parcel' | 'buy_starter_parcel'; crop?: never; plotId?: never; species?: never; animalId?: never }
@@ -63,6 +63,10 @@ type PlotRow = {
   rotated: boolean;
   irrigated: boolean;
   last_crop: Crop | null;
+  seed_batch_id: string | null;
+  queued_seed_batch_id: string | null;
+  reserved_seed_coins: number;
+  farmhand_used: boolean;
 };
 
 export type FarmState = {
@@ -73,6 +77,8 @@ export type FarmState = {
   cropGrowthMilliseconds: Record<Crop, number>;
   fieldQueueEnabled: true;
   bulkFieldsEnabled: true;
+  farmhand: { unlocked: boolean; price: number; maxSeconds: number };
+  cropSeedPrices: Record<Crop, number>;
   irrigation: { starter: boolean; expansion: boolean; price: number };
   plot: PlotState;
   starterParcel: { owned: boolean; price: number; voucherBalance: number };
@@ -85,15 +91,21 @@ export type FarmState = {
   serverTime: string;
 };
 
-type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: true; fertilized?: true; expectedYield?: number; queuedCrop?: Crop; rotated?: true } | null;
+type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: true; fertilized?: true; expectedYield?: number; queuedCrop?: Crop; rotated?: true; seedBatchId?: string; reservedSeedCoins?: number; farmhandUsed?: true } | null;
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
+  | { ok: false; code: 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
 const irrigationPrice = 12;
+const farmhandPrice = 3;
+const farmhandMaxSeconds = 30;
+
+function farmhandState(unlocked: boolean) {
+  return { unlocked, price: farmhandPrice, maxSeconds: farmhandMaxSeconds };
+}
 
 function starterParcelState(owned: boolean) {
   return { owned, price: starterParcelPrice, voucherBalance: owned ? 0 : starterParcelPrice };
@@ -105,13 +117,17 @@ const growthMilliseconds: Record<Crop, number> = {
   wheat: 60_000, corn: 90_000, rice: 120_000, vegetables: 45_000, potato: 75_000,
   barley: 105_000, soybean: 135_000, cotton: 150_000, sugarcane: 165_000, fruit: 180_000,
 };
+const cropSeedPrices: Record<Crop, number> = {
+  wheat: 0, corn: 0, rice: 0, vegetables: 1, potato: 1, barley: 2, soybean: 2, cotton: 3, sugarcane: 3, fruit: 4,
+};
 const cropStockColumns = crops.map((crop) => `COALESCE(farm.${crop}, 0) AS ${crop}`).join(', ');
 const sellStockColumns = crops.map((crop) =>
   `${crop} = ${crop} - CASE WHEN $2 = '${crop}' THEN 1 ELSE 0 END`).join(', ');
 const harvestStockColumns = crops.map((crop) =>
   `${crop} = ${crop} + CASE WHEN $2 = '${crop}' THEN $9::integer ELSE 0 END`).join(', ');
 
-type SavedFarmState = Omit<FarmState, 'irrigation' | 'bulkFieldsEnabled' | 'fieldQueueEnabled' | 'cropGrowthMilliseconds' | 'inventory' | 'starterParcel' | 'plot' | 'wallet' | 'market' | 'expansion' | 'livestock' | 'mill' | 'bakery' | 'town' | 'townOrders'> & {
+type SavedFarmState = Omit<FarmState, 'farmhand' | 'cropSeedPrices' | 'irrigation' | 'bulkFieldsEnabled' | 'fieldQueueEnabled' | 'cropGrowthMilliseconds' | 'inventory' | 'starterParcel' | 'plot' | 'wallet' | 'market' | 'expansion' | 'livestock' | 'mill' | 'bakery' | 'town' | 'townOrders'> & {
+  farmhand?: FarmState['farmhand'];
   inventory: Partial<FarmState['inventory']> & { wheat: number };
   irrigation?: FarmState['irrigation'];
   cropGrowthMilliseconds?: FarmState['cropGrowthMilliseconds'];
@@ -139,6 +155,8 @@ function readSavedState(state: SavedFarmState): FarmState {
     market: { sellPrices: { ...sellPrices, ...state.market?.sellPrices } },
     fieldQueueEnabled: true,
     bulkFieldsEnabled: true,
+    farmhand: state.farmhand ?? farmhandState(state.expansion?.owned === true),
+    cropSeedPrices,
     irrigation: state.irrigation ?? { starter: false, expansion: false, price: irrigationPrice },
     cropGrowthMilliseconds: { ...growthMilliseconds, ...state.cropGrowthMilliseconds },
     starterParcel: state.starterParcel ?? starterParcelState(true),
@@ -153,7 +171,7 @@ function readSavedState(state: SavedFarmState): FarmState {
   };
 }
 
-function newPlot(crop: Crop | null, now: Date, previous: PlotRow, harvested: boolean): PlotRow {
+function newPlot(crop: Crop | null, now: Date, previous: PlotRow, harvested: boolean, commandId: string): PlotRow {
   const lastCrop = harvested ? previous.planted_crop : previous.last_crop;
   const growth = crop === 'fruit' && harvested && lastCrop === 'fruit' ? 90_000
     : crop ? growthMilliseconds[crop] : 0;
@@ -161,6 +179,9 @@ function newPlot(crop: Crop | null, now: Date, previous: PlotRow, harvested: boo
     planted_at: crop ? now : null,
     ready_at: crop ? new Date(now.getTime() + growth) : null,
     planted_crop: crop, queued_crop: null, watered: Boolean(crop && previous.irrigated), fertilized: false,
+    seed_batch_id: crop ? (harvested
+      ? previous.queued_crop ? previous.queued_seed_batch_id : previous.seed_batch_id : commandId) : null,
+    queued_seed_batch_id: null, reserved_seed_coins: 0, farmhand_used: false,
     irrigated: previous.irrigated, last_crop: lastCrop, rotated: Boolean(crop && lastCrop && lastCrop !== crop),
   };
 }
@@ -178,6 +199,9 @@ function plotState(plot: PlotRow | undefined): PlotState {
   return { crop: plot.planted_crop, plantedAt: plot.planted_at.toISOString(), readyAt: plot.ready_at.toISOString(),
     ...(plot.watered ? { watered: true } : {}), ...(plot.fertilized ? { fertilized: true } : {}),
     ...(plot.queued_crop ? { queuedCrop: plot.queued_crop } : {}),
+    ...(plot.seed_batch_id ? { seedBatchId: plot.seed_batch_id } : {}),
+    ...(plot.reserved_seed_coins ? { reservedSeedCoins: plot.reserved_seed_coins } : {}),
+    ...(plot.farmhand_used ? { farmhandUsed: true } : {}),
     ...(plot.rotated ? { rotated: true } : {}),
     ...(plot.watered && plot.fertilized ? { expectedYield: harvestAmount(plot) } : {}),
   };
@@ -195,6 +219,8 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
     market: { sellPrices },
     fieldQueueEnabled: true,
     bulkFieldsEnabled: true,
+    farmhand: farmhandState(Boolean(expansion)),
+    cropSeedPrices,
     irrigation: { starter: farm.irrigated ?? false, expansion: expansion?.irrigated ?? false, price: irrigationPrice },
     cropGrowthMilliseconds: growthMilliseconds,
     plot: plotState(farm),
@@ -214,16 +240,18 @@ export class FarmStore {
 
   async load(playerUid: string): Promise<FarmState> {
     const { rows: [farm] } = await this.pool.query<FarmRow & { server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
-      expansion_queued_crop: Crop | null; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
+      expansion_queued_crop: Crop | null; expansion_seed_batch_id: string | null; expansion_queued_seed_batch_id: string | null; expansion_reserved_seed_coins: number; expansion_farmhand_used: boolean; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
       `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns},
               COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
               COALESCE(farm.flour, 0) AS flour, COALESCE(farm.bread, 0) AS bread,
-              COALESCE(farm.bakery_storage_upgraded, false) AS bakery_storage_upgraded, COALESCE(farm.coins, 0) AS coins, farm.planted_at, farm.ready_at, farm.planted_crop, farm.queued_crop, farm.watered, farm.fertilized, farm.rotated, farm.irrigated, farm.last_crop, statement_timestamp() AS server_time,
+              COALESCE(farm.bakery_storage_upgraded, false) AS bakery_storage_upgraded, COALESCE(farm.coins, 0) AS coins, farm.planted_at, farm.ready_at, farm.planted_crop, farm.queued_crop, farm.watered, farm.fertilized, farm.rotated, farm.irrigated, farm.last_crop, farm.seed_batch_id, farm.queued_seed_batch_id, farm.reserved_seed_coins, farm.farmhand_used,
+              statement_timestamp() AS server_time,
               expansion.player_uid IS NOT NULL AS expansion_owned, expansion.planted_crop AS expansion_crop, expansion.queued_crop AS expansion_queued_crop,
               expansion.planted_at AS expansion_planted_at, expansion.ready_at AS expansion_ready_at, expansion.watered AS expansion_watered,
               expansion.fertilized AS expansion_fertilized, expansion.rotated AS expansion_rotated,
-              expansion.irrigated AS expansion_irrigated, expansion.last_crop AS expansion_last_crop,
+              expansion.irrigated AS expansion_irrigated, expansion.last_crop AS expansion_last_crop, expansion.seed_batch_id AS expansion_seed_batch_id,
+              expansion.queued_seed_batch_id AS expansion_queued_seed_batch_id, expansion.reserved_seed_coins AS expansion_reserved_seed_coins, expansion.farmhand_used AS expansion_farmhand_used,
               ${animalRosterExpression} AS animals, ${breedingExpression} AS breeding, ${millExpression} AS mill, ${bakeryExpression} AS bakery, ${townBuildingsExpression} AS buildings, ${fulfilledOrdersExpression('statement_timestamp')} AS fulfilled
        FROM (VALUES ($1::text)) AS player(uid)
        LEFT JOIN starter_farms AS farm ON farm.player_uid = player.uid
@@ -233,7 +261,8 @@ export class FarmStore {
     const expansion = farm.expansion_owned ? {
       planted_crop: farm.expansion_crop, queued_crop: farm.expansion_queued_crop, planted_at: farm.expansion_planted_at, ready_at: farm.expansion_ready_at,
       watered: farm.expansion_watered, fertilized: farm.expansion_fertilized, rotated: farm.expansion_rotated,
-      irrigated: farm.expansion_irrigated, last_crop: farm.expansion_last_crop,
+      irrigated: farm.expansion_irrigated, last_crop: farm.expansion_last_crop, seed_batch_id: farm.expansion_seed_batch_id,
+      queued_seed_batch_id: farm.expansion_queued_seed_batch_id, reserved_seed_coins: farm.expansion_reserved_seed_coins, farmhand_used: farm.expansion_farmhand_used,
     } : undefined;
     return snapshot(farm, farm.server_time, farm.animals, farm.breeding, farm.mill, farm.bakery, farm.buildings, farm.fulfilled, expansion);
   }
@@ -259,6 +288,7 @@ export class FarmStore {
   }
 
   private async executeLocked(client: PoolClient, playerUid: string, command: FarmCommand): Promise<CommandResult> {
+    const seedBatchId = command.commandId.toLowerCase();
     await client.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned) VALUES ($1, false) ON CONFLICT DO NOTHING', [playerUid]);
     const { rows: [farm] } = await client.query<FarmRow>(
       'SELECT * FROM starter_farms WHERE player_uid = $1 FOR UPDATE',
@@ -268,7 +298,7 @@ export class FarmStore {
       'SELECT clock_timestamp() AS server_time',
     );
     const { rows: [expansion] } = await client.query<PlotRow>(
-      'SELECT planted_crop, queued_crop, planted_at, ready_at, watered, fertilized, rotated, irrigated, last_crop FROM farm_expansion_plots WHERE player_uid = $1',
+      'SELECT planted_crop, queued_crop, planted_at, ready_at, watered, fertilized, rotated, irrigated, last_crop, seed_batch_id, queued_seed_batch_id, reserved_seed_coins, farmhand_used FROM farm_expansion_plots WHERE player_uid = $1',
       [playerUid],
     );
     const { rows: [{ animals, breeding, mill, bakery, buildings, fulfilled }] } = await client.query<{ animals: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; fulfilled: TownOrderKey[] }>(
@@ -298,14 +328,14 @@ export class FarmStore {
     const commandCrop = command.action === 'plant' ? command.crop ?? 'wheat' : command.crop ?? null;
     const isCareCommand = command.action === 'water' || command.action === 'fertilize';
     const isQueueCommand = command.action === 'queue_crop' || command.action === 'clear_crop_queue';
-    const isPlotCommand = command.action === 'plant' || command.action === 'harvest' || isCareCommand || isQueueCommand || command.action === 'install_irrigation';
+    const isPlotCommand = command.action === 'plant' || command.action === 'harvest' || isCareCommand || isQueueCommand || command.action === 'install_irrigation' || command.action === 'hire_farmhand';
     const plotId = isPlotCommand ? command.plotId ?? 'starter' : null;
     const animalId = command.animalId?.toLowerCase() ?? null;
     const partnerId = command.partnerId?.toLowerCase() ?? null;
     const parcelCode = command.action === 'buy_world_parcel' ? command.parcelCode : null;
     if (previous) {
       const previousCrop = previous.crop ?? (previous.action === 'plant' ? 'wheat' : null);
-      const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation'].includes(previous.action) ? 'starter' : null);
+      const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand'].includes(previous.action) ? 'starter' : null);
       if (previous.action !== command.action || previous.expected_revision !== command.expectedRevision ||
           previousCrop !== commandCrop || previousPlot !== plotId || previous.animal_species !== (command.species ?? null) ||
           previous.animal_id !== animalId || previous.partner_id !== partnerId ||
@@ -601,14 +631,37 @@ export class FarmStore {
         } else if (farm.ready_at || expansion.ready_at) {
           return { ok: false, code: 'plot_occupied', state };
         }
-        const starterNext = newPlot(harvesting ? nextCropAfterHarvest(farm) : command.crop, now, farm, harvesting);
-        const expansionNext = newPlot(harvesting ? nextCropAfterHarvest(expansion) : command.crop, now, expansion, harvesting);
+        if (command.action === 'plant_both') {
+          coinDelta = -2 * cropSeedPrices[command.crop];
+          if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
+          if (coinDelta < 0) reason = 'seed_purchase';
+        }
+        const starterNext = newPlot(harvesting ? nextCropAfterHarvest(farm) : command.crop, now, farm, harvesting, seedBatchId);
+        const expansionNext = newPlot(harvesting ? nextCropAfterHarvest(expansion) : command.crop, now, expansion, harvesting, seedBatchId);
         await this.updatePlot(client, playerUid, harvesting ? farm.planted_crop : null, harvestAmount(farm),
           true, starterNext, false);
         await this.saveExpansionPlot(client, playerUid, expansionNext);
         updated = await this.updatePlot(client, playerUid, harvesting ? expansion.planted_crop : null,
-          harvestAmount(expansion), false, expansionNext);
+          harvestAmount(expansion), false, expansionNext, true, coinDelta);
         updatedExpansion = expansionNext;
+        break;
+      }
+      case 'hire_farmhand': {
+        if (!expansion) return { ok: false, code: 'farmhand_unavailable', state };
+        if (!plot?.ready_at) return { ok: false, code: 'plot_empty', state };
+        if (now >= plot.ready_at) return { ok: false, code: 'crop_already_mature', state };
+        if (plot.farmhand_used) return { ok: false, code: 'farmhand_used', state };
+        if (farm.coins < farmhandPrice) return { ok: false, code: 'insufficient_coins', state };
+        const remaining = plot.ready_at.getTime() - now.getTime();
+        const saved = Math.min(farmhandMaxSeconds * 1000, Math.ceil(remaining / 2));
+        const tended = { ...plot, farmhand_used: true, ready_at: new Date(plot.ready_at.getTime() - saved) };
+        coinDelta = -farmhandPrice;
+        reason = 'farmhand_hire';
+        if (plotId === 'expansion') {
+          await this.saveExpansionPlot(client, playerUid, tended);
+          updatedExpansion = tended;
+        }
+        updated = await this.updatePlot(client, playerUid, null, 0, plotId === 'starter', tended, true, coinDelta);
         break;
       }
       case 'install_irrigation': {
@@ -631,18 +684,27 @@ export class FarmStore {
         const plantCrop = command.action === 'plant' ? commandCrop
           : command.action === 'harvest' && plot ? nextCropAfterHarvest(plot) : null;
         const harvestedCrop = command.action === 'harvest' ? plot?.planted_crop ?? null : null;
+        if (command.action === 'plant' && plantCrop) coinDelta = -cropSeedPrices[plantCrop];
+        if (isQueueCommand && plot) {
+          const cost = command.action === 'queue_crop' ? cropSeedPrices[command.crop] : 0;
+          coinDelta = plot.reserved_seed_coins - cost;
+        }
+        if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
+        if (coinDelta !== 0) reason = coinDelta < 0 ? 'seed_purchase' : 'seed_refund';
         const times: PlotRow = isCareCommand && plot ? {
           ...plot, watered: plot.watered || command.action === 'water',
           fertilized: plot.fertilized || command.action === 'fertilize',
         } : isQueueCommand && plot ? {
           ...plot, queued_crop: command.action === 'queue_crop' ? command.crop : null,
-        } : newPlot(plantCrop, now, plot!, command.action === 'harvest');
+          queued_seed_batch_id: command.action === 'queue_crop' ? seedBatchId : null,
+          reserved_seed_coins: command.action === 'queue_crop' ? cropSeedPrices[command.crop] : 0,
+        } : newPlot(plantCrop, now, plot!, command.action === 'harvest', seedBatchId);
         if (plotId === 'expansion') {
           await this.saveExpansionPlot(client, playerUid, times);
           updatedExpansion = times;
         }
         const amount = harvestAmount(plot);
-        updated = await this.updatePlot(client, playerUid, harvestedCrop, amount, plotId === 'starter', times);
+        updated = await this.updatePlot(client, playerUid, harvestedCrop, amount, plotId === 'starter', times, true, coinDelta);
       }
     }
     const response = snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery, updatedBuildings, updatedFulfilled, updatedExpansion);
@@ -683,16 +745,17 @@ export class FarmStore {
   private async saveExpansionPlot(client: PoolClient, playerUid: string, plot: PlotRow) {
     await client.query(
       `UPDATE farm_expansion_plots SET planted_at = $2, ready_at = $3, planted_crop = $4, watered = $5,
-       fertilized = $6, queued_crop = $7, irrigated = $8, last_crop = $9, rotated = $10 WHERE player_uid = $1`,
-      [playerUid, plot.planted_at, plot.ready_at, plot.planted_crop, plot.watered, plot.fertilized, plot.queued_crop, plot.irrigated, plot.last_crop, plot.rotated],
+       fertilized = $6, queued_crop = $7, irrigated = $8, last_crop = $9, rotated = $10,
+       seed_batch_id = $11, queued_seed_batch_id = $12, reserved_seed_coins = $13, farmhand_used = $14 WHERE player_uid = $1`,
+      [playerUid, plot.planted_at, plot.ready_at, plot.planted_crop, plot.watered, plot.fertilized, plot.queued_crop, plot.irrigated, plot.last_crop, plot.rotated, plot.seed_batch_id, plot.queued_seed_batch_id, plot.reserved_seed_coins, plot.farmhand_used],
     );
   }
 
   private async updatePlot(client: PoolClient, playerUid: string, harvestedCrop: Crop | null,
-    amount: number, isStarter: boolean, plot: PlotRow, bumpRevision = true) {
+    amount: number, isStarter: boolean, plot: PlotRow, bumpRevision = true, coinDelta = 0) {
     const { rows: [updated] } = await client.query<FarmRow>(
       `UPDATE starter_farms
-       SET revision = revision + $11::integer,
+       SET revision = revision + $11::integer, coins = coins + $18::integer,
            ${harvestStockColumns},
            planted_at = CASE WHEN $3 THEN $4 ELSE planted_at END,
            ready_at = CASE WHEN $3 THEN $5 ELSE ready_at END,
@@ -702,9 +765,13 @@ export class FarmStore {
            queued_crop = CASE WHEN $3 THEN $10 ELSE queued_crop END,
            irrigated = CASE WHEN $3 THEN $12 ELSE irrigated END,
            last_crop = CASE WHEN $3 THEN $13 ELSE last_crop END,
-           rotated = CASE WHEN $3 THEN $14 ELSE rotated END
+           rotated = CASE WHEN $3 THEN $14 ELSE rotated END,
+           seed_batch_id = CASE WHEN $3 THEN $15 ELSE seed_batch_id END,
+           queued_seed_batch_id = CASE WHEN $3 THEN $16 ELSE queued_seed_batch_id END,
+           reserved_seed_coins = CASE WHEN $3 THEN $17 ELSE reserved_seed_coins END,
+           farmhand_used = CASE WHEN $3 THEN $19 ELSE farmhand_used END
        WHERE player_uid = $1 RETURNING *`,
-      [playerUid, harvestedCrop, isStarter, plot.planted_at, plot.ready_at, plot.planted_crop, plot.watered, plot.fertilized, amount, plot.queued_crop, bumpRevision ? 1 : 0, plot.irrigated, plot.last_crop, plot.rotated],
+      [playerUid, harvestedCrop, isStarter, plot.planted_at, plot.ready_at, plot.planted_crop, plot.watered, plot.fertilized, amount, plot.queued_crop, bumpRevision ? 1 : 0, plot.irrigated, plot.last_crop, plot.rotated, plot.seed_batch_id, plot.queued_seed_batch_id, plot.reserved_seed_coins, coinDelta, plot.farmhand_used],
     );
     return updated;
   }

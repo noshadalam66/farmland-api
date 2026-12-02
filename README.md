@@ -351,3 +351,12 @@ Irrigation waters new plantings automatically. When a new planting
 differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
+
+Apply migrations through 000033 before using the current farming API.
+`cropSeedPrices` contains coin costs per plot. Planting both plots charges for
+two seeds in one transaction. Queueing prepays the next seed, replacing it
+settles the price difference, and clearing it refunds the reservation.
+Harvesting a prepaid crop never requires additional coins. Orchard regrowth
+retains the seed batch. Once the expansion is owned, `hire_farmhand` spends
+three coins to shorten the selected crop's remaining timer by up to 30 seconds,
+at most once per growth cycle.
