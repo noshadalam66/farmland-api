@@ -496,6 +496,10 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
     'bakery_queue_full');
   await pool.query("UPDATE farm_bakeries SET ready_at = now() - interval '2 minutes', queued_ready_at = now() - interval '30 seconds' WHERE player_uid = $1", [playerUid]);
   const ready = (await load('ios')).json();
+  assert.equal(ready.returnSummary.breadBatches, 2);
+  assert.equal(ready.returnSummary.breadStorageFull, false);
+  assert.equal(ready.returnSummary.animalProducts, 1);
+  assert.deepEqual((await load('web')).json().returnSummary, ready.returnSummary);
   const firstLoaf = (await submit('ios', { ...collectBread, commandId: randomUUID(), expectedRevision: ready.revision })).json();
   assert.equal(firstLoaf.bakery.readyAt, ready.bakery.queuedReadyAt);
   assert.equal(firstLoaf.bakery.queuedReadyAt, null);
@@ -537,6 +541,10 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
 
   await pool.query(`UPDATE starter_farms SET planted_at = now() - interval '2 minutes',
     ready_at = now() - interval '1 minute' WHERE player_uid = $1`, [playerUid]);
+  const beforeReturn = (await load('android')).json();
+  assert.equal(beforeReturn.returnSummary.crops, 1);
+  assert.deepEqual(beforeReturn.inventory, expansionCleared.inventory);
+  assert.equal(beforeReturn.revision, expansionCleared.revision);
   const queueHarvest = fieldCommand(expansionCleared.revision, 'harvest');
   const [harvestFirst, harvestReplay] = await Promise.all([submit('ios', queueHarvest), submit('web', queueHarvest)]);
   assert.equal(harvestFirst.statusCode, 200, harvestFirst.body);

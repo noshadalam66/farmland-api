@@ -1,3 +1,4 @@
+import { farmReturnSummary } from './farm-return.js';
 import type { TerrainStorage } from './terrain-storage.js';
 import { registerTerrainDownload, type TerrainLinks } from './terrain-links.js';
 import { randomUUID } from 'node:crypto';
@@ -146,7 +147,10 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       request.log.info({ event: 'opt_in_client_event', name: request.body.event, platform: request.body.platform });
       return reply.code(204).send();
     });
-    farmApi.get('/farm', async (request) => services.store.load(request.playerUid));
+    farmApi.get('/farm', async (request) => {
+      const farm = await services.store.load(request.playerUid);
+      return { ...farm, returnSummary: farmReturnSummary(farm) };
+    });
     farmApi.post<{ Body: FarmCommand }>('/farm/commands', {
       schema: { body: commandSchema },
     }, async (request, reply) => {
