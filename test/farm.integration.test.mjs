@@ -496,11 +496,64 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
     'bakery_queue_full');
   await pool.query("UPDATE farm_bakeries SET ready_at = now() - interval '2 minutes', queued_ready_at = now() - interval '30 seconds' WHERE player_uid = $1", [playerUid]);
   const ready = (await load('ios')).json();
+  assert.equal(ready.returnSummary.breadBatches, 2);
+  assert.equal(ready.returnSummary.breadStorageFull, false);
+  assert.equal(ready.returnSummary.animalProducts, 1);
+  assert.deepEqual((await load('web')).json().returnSummary, ready.returnSummary);
   const firstLoaf = (await submit('ios', { ...collectBread, commandId: randomUUID(), expectedRevision: ready.revision })).json();
   assert.equal(firstLoaf.bakery.readyAt, ready.bakery.queuedReadyAt);
   assert.equal(firstLoaf.bakery.queuedReadyAt, null);
   const secondLoaf = (await submit('web', { ...collectBread, commandId: randomUUID(), expectedRevision: firstLoaf.revision })).json();
   assert.equal(secondLoaf.inventory.bread, ready.inventory.bread + 2);
   assert.equal(secondLoaf.bakery.readyAt, null);
+
+
+  const fieldCommand = (revision, action, extra = {}) =>
+    ({ commandId: randomUUID(), expectedRevision: revision, action, ...extra });
+  const sendField = async (action, revision, extra = {}, expectedStatus = 200) => {
+    const response = await submit('ios', fieldCommand(revision, action, extra));
+    assert.equal(response.statusCode, expectedStatus, response.body);
+    return response.json();
+  };
+  await pool.query(`UPDATE starter_farms SET planted_crop = NULL, planted_at = NULL,
+    ready_at = NULL, watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
+  await pool.query(`UPDATE farm_expansion_plots SET planted_crop = NULL, planted_at = NULL,
+    ready_at = NULL, watered = false, fertilized = false WHERE player_uid = $1`, [playerUid]);
+  const freshFields = (await load('web')).json();
+  assert.equal((await sendField('queue_crop', freshFields.revision, { crop: 'rice' }, 409)).code, 'plot_empty');
+  const plantedField = await sendField('plant', freshFields.revision, { crop: 'wheat' });
+  const queuedField = fieldCommand(plantedField.revision, 'queue_crop', { crop: 'rice' });
+  const [webQueue, androidQueue] = await Promise.all([submit('web', queuedField), submit('android', queuedField)]);
+  assert.equal(webQueue.statusCode, 200, webQueue.body);
+  assert.deepEqual(webQueue.json(), androidQueue.json());
+  const nextCrop = webQueue.json();
+  assert.equal(nextCrop.plot.queuedCrop, 'rice');
+  assert.equal(nextCrop.plot.readyAt, plantedField.plot.readyAt);
+  assert.deepEqual((await load('ios')).json().plot, nextCrop.plot);
+  assert.equal((await submit('ios', { ...queuedField, crop: 'corn' })).json().code, 'command_id_reused');
+
+  const expansionPlanted = await sendField('plant', nextCrop.revision, { plotId: 'expansion', crop: 'corn' });
+  const expansionQueued = await sendField('queue_crop', expansionPlanted.revision, { plotId: 'expansion', crop: 'rice' });
+  assert.equal(expansionQueued.expansion.plot.queuedCrop, 'rice');
+  const expansionCleared = await sendField('clear_crop_queue', expansionQueued.revision, { plotId: 'expansion' });
+  assert.equal(expansionCleared.expansion.plot.queuedCrop, undefined);
+  assert.equal(expansionCleared.plot.queuedCrop, 'rice');
+
+  await pool.query(`UPDATE starter_farms SET planted_at = now() - interval '2 minutes',
+    ready_at = now() - interval '1 minute' WHERE player_uid = $1`, [playerUid]);
+  const beforeReturn = (await load('android')).json();
+  assert.equal(beforeReturn.returnSummary.crops, 1);
+  assert.deepEqual(beforeReturn.inventory, expansionCleared.inventory);
+  assert.equal(beforeReturn.revision, expansionCleared.revision);
+  const queueHarvest = fieldCommand(expansionCleared.revision, 'harvest');
+  const [harvestFirst, harvestReplay] = await Promise.all([submit('ios', queueHarvest), submit('web', queueHarvest)]);
+  assert.equal(harvestFirst.statusCode, 200, harvestFirst.body);
+  const replanted = harvestFirst.json();
+  assert.deepEqual(replanted, harvestReplay.json());
+  assert.equal(replanted.inventory.wheat, expansionCleared.inventory.wheat + 1);
+  assert.equal(replanted.plot.crop, 'rice');
+  assert.equal(replanted.plot.queuedCrop, undefined);
+  assert.equal(Date.parse(replanted.plot.readyAt) - Date.parse(replanted.plot.plantedAt), 120_000);
+  assert.deepEqual((await load('android')).json().plot, replanted.plot);
 
 });

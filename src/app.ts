@@ -1,3 +1,4 @@
+import { farmReturnSummary } from './farm-return.js';
 import type { TerrainStorage } from './terrain-storage.js';
 import { registerTerrainDownload, type TerrainLinks } from './terrain-links.js';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +37,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'water', 'fertilize', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_world_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_world_parcel', 'buy_animal', 'feed_animal', 'water_animal', 'collect_animal', 'start_breeding', 'collect_offspring', 'build_town', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions] },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     partnerId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
@@ -67,7 +68,8 @@ const commandSchema = {
     { if: { properties: { action: { const: 'buy_animal' } } },
       then: { required: ['species'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { required: ['species'] } } },
-    { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize'] } } }, then: { not: { required: ['crop'] } } },
+    { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize', 'clear_crop_queue'] } } }, then: { not: { required: ['crop'] } } },
+    { if: { properties: { action: { const: 'queue_crop' } } }, then: { required: ['crop'] } },
     { if: { properties: { action: { const: 'sell' } } }, then: { required: ['crop'], not: { required: ['plotId'] } } },
     { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel'] } } },
       then: { not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } } },
@@ -145,7 +147,10 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       request.log.info({ event: 'opt_in_client_event', name: request.body.event, platform: request.body.platform });
       return reply.code(204).send();
     });
-    farmApi.get('/farm', async (request) => services.store.load(request.playerUid));
+    farmApi.get('/farm', async (request) => {
+      const farm = await services.store.load(request.playerUid);
+      return { ...farm, returnSummary: farmReturnSummary(farm) };
+    });
     farmApi.post<{ Body: FarmCommand }>('/farm/commands', {
       schema: { body: commandSchema },
     }, async (request, reply) => {
