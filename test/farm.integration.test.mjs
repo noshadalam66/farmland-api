@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createApp } from '../dist/app.js';
+import { completeDueFarmTimers } from '../dist/farm-simulation.js';
 import { FarmStore } from '../dist/farm.js';
 
 test('farm commands preserve progress across sessions and retries', async (t) => {
@@ -165,7 +166,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   for (const response of saleAttempt) assert.equal(response.statusCode, 200);
   const sold = saleAttempt[0].json();
   assert.deepEqual(sold, saleAttempt[1].json());
-  assert.equal(sold.wallet.coins, sold.market.sellPrices.corn);
+  assert.equal(sold.wallet.coins, stocked.market.nextSalePrices.corn);
   assert.equal(sold.inventory.corn, 0);
   assert.deepEqual(sold.plot, stocked.plot);
 
@@ -625,7 +626,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(fruit.expansion.plot.watered, true);
   const productive = await sendField('fertilize', fruit.revision, { plotId: 'expansion' });
   assert.equal(productive.expansion.plot.expectedYield, 3);
-  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '4 minutes',
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = '2024-01-01T00:00:00Z', soil_nutrients = 75,
     ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
   const fruitStock = await sendField('harvest', productive.revision, { plotId: 'expansion' });
   assert.equal(fruitStock.inventory.fruit, 3);
@@ -635,7 +636,8 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal((await load('web')).json().inventory.fruit, 3);
   const soldFruit = await sendField('sell', fruitStock.revision, { crop: 'fruit' });
   assert.equal(soldFruit.inventory.fruit, 2);
-  assert.equal(soldFruit.wallet.coins, fruitStock.wallet.coins + fruitStock.market.sellPrices.fruit);
+  assert.equal(fruitStock.market.nextSalePrices.fruit, fruitStock.market.sellPrices.fruit + 1);
+  assert.equal(soldFruit.wallet.coins, fruitStock.wallet.coins + fruitStock.market.nextSalePrices.fruit);
 
   const hire = fieldCommand(soldFruit.revision, 'hire_farmhand', { plotId: 'expansion' });
   const hiredResponse = await submit('web', hire);
@@ -690,4 +692,28 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal((await sendField('harvest', harvestAfterAbsence.revision, { plotId: 'expansion' }, 409)).code,
     'crop_not_ready');
 
+  await pool.query('UPDATE starter_farms SET fruit = fruit + 1 WHERE player_uid = $1', [playerUid]);
+  const legacyFruit = (await load('android')).json();
+  assert.equal(legacyFruit.market.nextSalePrices.fruit, legacyFruit.market.sellPrices.fruit);
+  const legacySold = await sendField('sell', legacyFruit.revision, { crop: 'fruit' });
+  assert.equal(legacySold.wallet.coins - legacyFruit.wallet.coins, legacyFruit.market.sellPrices.fruit);
+  assert.equal(legacySold.market.nextSalePrices.fruit, legacyFruit.market.sellPrices.fruit + 1);
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_at = now() - interval '90 days',
+    ready_at = now() - interval '89 days' WHERE player_uid = $1`, [playerUid]);
+  const beforeWorker = (await load('web')).json();
+  assert.ok(await completeDueFarmTimers(pool, 1) <= 1);
+  await Promise.all([completeDueFarmTimers(pool), completeDueFarmTimers(pool)]);
+  const { rows: [timer] } = await pool.query(`SELECT completed_at = next_due_at AS completed, simulation_version
+    FROM farm_simulation_timers WHERE player_uid = $1 AND activity = 'expansion_crop'`, [playerUid]);
+  assert.deepEqual(timer, { completed: true, simulation_version: 1 });
+  const afterWorker = (await load('ios')).json();
+  assert.deepEqual(afterWorker.inventory, beforeWorker.inventory);
+  assert.deepEqual(afterWorker.wallet, beforeWorker.wallet);
+  assert.equal(afterWorker.revision, beforeWorker.revision);
+  await sendField('harvest', afterWorker.revision, { plotId: 'expansion' });
+  await completeDueFarmTimers(pool);
+  const { rows: [nextTimer] } = await pool.query(`SELECT completed_at
+    FROM farm_simulation_timers WHERE player_uid = $1 AND activity = 'expansion_crop'`, [playerUid]);
+  assert.equal(nextTimer.completed_at, null);
 });

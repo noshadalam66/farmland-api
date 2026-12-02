@@ -46,7 +46,8 @@ test('the farming loop works across sessions with real crop timers', {
   const fresh = await request('first-session');
   const acquired = await submit('first-session', fresh, 'buy_starter_parcel');
   assert.equal((await request('first-session', command(acquired, 'water'), 409)).code, 'plot_empty');
-  const rice = await submit('first-session', acquired, 'plant', { crop: 'rice' });
+  const plantedRice = await submit('first-session', acquired, 'plant', { crop: 'rice' });
+  const rice = await submit('first-session', plantedRice, 'water');
   assert.equal(rice.plot.crop, 'rice');
   const early = command(rice, 'harvest');
   assert.equal((await request('first-session', early, 409)).code, 'crop_not_ready');
@@ -54,7 +55,8 @@ test('the farming loop works across sessions with real crop timers', {
   await waitFor(rice, rice.plot);
 
   const returned = await request('return-session');
-  assert.deepEqual(returned.plot, rice.plot);
+  assert.equal(returned.plot.readyAt, rice.plot.readyAt);
+  assert.equal(returned.plot.condition.stage, 'mature');
   assert.ok(Date.parse(returned.serverTime) >= Date.parse(returned.plot.readyAt));
   const harvests = [command(returned, 'harvest'), command(returned, 'harvest')];
   const results = await Promise.all(harvests.map((mutation, index) =>
@@ -68,7 +70,7 @@ test('the farming loop works across sessions with real crop timers', {
   const sale = command(harvested, 'sell', { crop: 'rice' });
   const sold = await request('return-session', sale);
   assert.equal(sold.inventory.rice, 0);
-  assert.equal(sold.wallet.coins, harvested.wallet.coins + harvested.market.sellPrices.rice);
+  assert.equal(sold.wallet.coins, harvested.wallet.coins + harvested.market.nextSalePrices.rice);
   assert.deepEqual(await request('third-session', sale), sold);
 
   const purchase = command(sold, 'buy_parcel');
@@ -95,11 +97,13 @@ test('the farming loop works across sessions with real crop timers', {
   await waitFor(both, both.plot, both.expansion.plot);
 
   const resumed = await request('return-session');
-  assert.deepEqual(resumed.plot, both.plot);
-  assert.deepEqual(resumed.expansion.plot, both.expansion.plot);
+  assert.equal(resumed.plot.readyAt, both.plot.readyAt);
+  assert.equal(resumed.expansion.plot.readyAt, both.expansion.plot.readyAt);
+  assert.equal(resumed.plot.condition.stage, 'mature');
+  assert.equal(resumed.expansion.plot.condition.stage, 'mature');
   assert.equal((await request('return-session', command(resumed, 'fertilize'), 409)).code, 'crop_already_mature');
   const harvestedWheat = await submit('return-session', resumed, 'harvest');
-  assert.deepEqual(harvestedWheat.expansion.plot, both.expansion.plot);
+  assert.deepEqual(harvestedWheat.expansion.plot, resumed.expansion.plot);
   const finish = await submit('third-session', harvestedWheat, 'harvest', { plotId: 'expansion' });
   assert.equal(finish.plot, null);
   assert.equal(finish.expansion.plot, null);

@@ -13,7 +13,10 @@ resource "google_cloud_run_v2_service" "api" {
   template {
     service_account       = google_service_account.runtime.email
     execution_environment = "EXECUTION_ENVIRONMENT_GEN2"
-    scaling { max_instance_count = 5 }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 5
+    }
 
     vpc_access {
       network_interfaces {
@@ -34,6 +37,9 @@ resource "google_cloud_run_v2_service" "api" {
 
     containers {
       image = each.value.image
+      resources {
+        cpu_idle = false
+      }
       volume_mounts {
         name       = "terrain"
         mount_path = "/terrain"

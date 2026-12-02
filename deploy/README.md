@@ -2,7 +2,7 @@
 
 Use a staging PostgreSQL instance reachable from the Docker host and a
 matching Firebase project with Email/Password authentication enabled.
-Apply the database repository's migrations through 000031 before starting
+Apply the database repository's migrations through 000037 before starting
 the services. Use the Firebase project's public web API key in client builds
 and a dedicated staging service identity for the API.
 
@@ -283,3 +283,7 @@ For local integration checks use `TEST_TERRAIN_TRUCKEE_ROOT` or
 `TEST_TERRAIN_HILO_ROOT` and set `TEST_TERRAIN_PILOT` to the matching
 region directory name. Remove any entries from the deployed catalog whose
 datasets are still being prepared.
+
+The Cloud Run API uses one minimum instance and instance-based CPU
+allocation so the farm timer worker runs between requests. This setting
+keeps compute allocated during idle periods.
