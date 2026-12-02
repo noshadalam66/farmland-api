@@ -556,4 +556,33 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(Date.parse(replanted.plot.readyAt) - Date.parse(replanted.plot.plantedAt), 120_000);
   assert.deepEqual((await load('android')).json().plot, replanted.plot);
 
+
+  assert.equal((await sendField('harvest_both', replanted.revision, {}, 409)).code, 'crop_not_ready');
+  assert.equal((await sendField('plant_both', replanted.revision, { crop: 'corn' }, 409)).code, 'plot_occupied');
+  const secondQueue = await sendField('queue_crop', replanted.revision, { plotId: 'expansion', crop: 'wheat' });
+  const remainingStock = secondQueue.inventory;
+  for (const table of ['starter_farms', 'farm_expansion_plots']) {
+    await pool.query(`UPDATE ${table} SET planted_at = now() - interval '3 minutes',
+      ready_at = now() - interval '1 second' WHERE player_uid = $1`, [playerUid]);
+  }
+  const bulkHarvest = fieldCommand(secondQueue.revision, 'harvest_both');
+  const [firstBulk, repeatedBulk] = await Promise.all([submit('web', bulkHarvest), submit('android', bulkHarvest)]);
+  assert.equal(firstBulk.statusCode, 200, firstBulk.body);
+  const bulk = firstBulk.json();
+  assert.deepEqual(bulk, repeatedBulk.json());
+  assert.equal(bulk.revision, secondQueue.revision + 1);
+  assert.equal(bulk.plot, null);
+  assert.equal(bulk.expansion.plot.crop, 'wheat');
+  assert.equal(bulk.expansion.plot.queuedCrop, undefined);
+  assert.equal(bulk.inventory.corn, remainingStock.corn + 1);
+  assert.equal(bulk.inventory.rice, remainingStock.rice + 1);
+  assert.deepEqual((await load('ios')).json().expansion.plot, bulk.expansion.plot);
+
+  await pool.query(`UPDATE farm_expansion_plots SET planted_crop = NULL, planted_at = NULL, ready_at = NULL
+    WHERE player_uid = $1`, [playerUid]);
+  const bulkPlant = await sendField('plant_both', bulk.revision, { crop: 'corn' });
+  assert.equal(bulkPlant.revision, bulk.revision + 1);
+  assert.equal(bulkPlant.plot.crop, 'corn');
+  assert.deepEqual(bulkPlant.plot, bulkPlant.expansion.plot);
+
 });

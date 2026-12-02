@@ -336,3 +336,9 @@ The authenticated farm read includes a `returnSummary` computed from the
 same server timestamp as its state. It lists crops, livestock products,
 offspring, flour, and bread batches currently ready to collect. It also
 reports when bread storage is full. This is a read-only readiness summary.
+
+After applying migration 000029, `plant_both` plants the named crop on
+both owned plots when both are empty. `harvest_both` requires both crops
+to be mature. Each bulk action uses one command ID and one revision.
+Bulk harvest applies each field's yield and queue in the same transaction,
+and counts as two field harvests for leaderboard scoring.

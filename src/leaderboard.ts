@@ -20,8 +20,9 @@ export class LeaderboardStore {
     }>(
       `WITH harvest_scores AS (
          SELECT preference.player_uid, preference.public_id,
-           (SELECT count(*) FROM starter_farm_commands
-             WHERE player_uid = preference.player_uid AND action = 'harvest') AS harvests
+           (SELECT COALESCE(sum(CASE WHEN action = 'harvest_both' THEN 2 ELSE 1 END), 0)
+             FROM starter_farm_commands WHERE player_uid = preference.player_uid
+               AND action IN ('harvest', 'harvest_both')) AS harvests
          FROM farm_leaderboard_preferences AS preference
          WHERE preference.enabled
        ), ranked AS (
