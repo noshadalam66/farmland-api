@@ -2,7 +2,7 @@
 
 Use a staging PostgreSQL instance reachable from the Docker host and a
 matching Firebase project with Email/Password authentication enabled.
-Apply the database repository's migrations through 000029 before starting
+Apply the database repository's migrations through 000031 before starting
 the services. Use the Firebase project's public web API key in client builds
 and a dedicated staging service identity for the API.
 

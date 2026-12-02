@@ -342,3 +342,12 @@ both owned plots when both are empty. `harvest_both` requires both crops
 to be mature. Each bulk action uses one command ID and one revision.
 Bulk harvest applies each field's yield and queue in the same transaction,
 and counts as two field harvests for leaderboard scoring.
+
+The catalogue adds vegetables, potatoes, barley, soybean, cotton,
+sugarcane, and orchard fruit after migration 000030. Fruit regrows after
+harvest unless a different crop is queued. Migration 000031 adds
+`install_irrigation`, a one-time purchase for the selected owned plot.
+Irrigation waters new plantings automatically. When a new planting
+differs from the last crop harvested on that field, watering and
+fertilizing it increases the harvest to three units. Both settings
+use the normal command and revision protections.
