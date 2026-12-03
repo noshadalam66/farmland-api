@@ -1,18 +1,24 @@
 import { randomInt } from 'node:crypto';
 import type { PoolClient } from 'pg';
 
-export const animalSpecies = ['goat', 'chicken'] as const;
+export const animalSpecies = ['goat', 'chicken', 'cow', 'sheep', 'duck', 'buffalo'] as const;
 export type AnimalSpecies = typeof animalSpecies[number];
 type Sex = 'female' | 'male';
 
-export const animalPrices: Record<AnimalSpecies, number> = { goat: 12, chicken: 6 };
+export const animalPrices: Record<AnimalSpecies, number> = { goat: 12, chicken: 6, cow: 24, sheep: 16, duck: 10, buffalo: 32 };
 export const animalCapacity = 8;
-export const animalProductPrices = { milk: 5, eggs: 3 } as const;
-export const animalSaleActions = ['sell_milk', 'sell_eggs'] as const;
+export const treatmentPrice = 3;
+export const breedingHealthMinimum = 50;
+export const animalProductPrices = { milk: 5, eggs: 3, wool: 6 } as const;
+export const animalSaleActions = ['sell_milk', 'sell_eggs', 'sell_wool'] as const;
 export type AnimalSaleAction = typeof animalSaleActions[number];
 export const animalProduction = {
   goat: { product: 'milk', milliseconds: 90_000 },
   chicken: { product: 'eggs', milliseconds: 60_000 },
+  cow: { product: 'milk', milliseconds: 120_000 },
+  sheep: { product: 'wool', milliseconds: 110_000 },
+  duck: { product: 'eggs', milliseconds: 75_000 },
+  buffalo: { product: 'milk', milliseconds: 150_000 },
 } as const;
 
 export type Animal = {
@@ -26,6 +32,8 @@ export type Animal = {
   matureAt: string | null;
   watered?: true;
   productionTrait?: number;
+  producedUnits?: number;
+  health?: number;
 };
 
 export type Breeding = {
@@ -37,9 +45,10 @@ export type Breeding = {
 const utc = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 const animalJson = `jsonb_build_object(
-  'animalId', animal_id, 'species', species, 'sex', sex,
+  'animalId', animal_id, 'species', species, 'sex', sex, 'health', health,
   'acquiredAt', ${utc('acquired_at')}, 'productReadyAt', ${utc('product_ready_at')},
   'motherId', mother_id, 'fatherId', father_id, 'matureAt', ${utc('mature_at')})
+  || CASE WHEN produced_units > 0 THEN jsonb_build_object('producedUnits', produced_units) ELSE '{}'::jsonb END
   || CASE WHEN watered THEN '{"watered":true}'::jsonb ELSE '{}'::jsonb END
   || CASE WHEN production_trait > 0 THEN jsonb_build_object('productionTrait', production_trait) ELSE '{}'::jsonb END`;
 
@@ -74,6 +83,7 @@ export async function createAnimal(client: PoolClient, playerUid: string, specie
 
 export function eligiblePair(animals: Animal[], first: Animal, second: Animal, now: Date): boolean {
   if (first.animalId === second.animalId || first.species !== second.species || first.sex === second.sex ||
+      (first.health ?? 80) < breedingHealthMinimum || (second.health ?? 80) < breedingHealthMinimum ||
       (first.matureAt && Date.parse(first.matureAt) > now.getTime()) ||
       (second.matureAt && Date.parse(second.matureAt) > now.getTime())) return false;
   const byId = new Map(animals.map((animal) => [animal.animalId, animal]));
@@ -94,9 +104,17 @@ export function eligiblePair(animals: Animal[], first: Animal, second: Animal, n
   return ![...family(second.animalId)].some((id) => relatives.has(id));
 }
 
-export async function setProductionTimer(client: PoolClient, playerUid: string, animalId: string, readyAt: Date | null) {
+export async function setProductionTimer(client: PoolClient, playerUid: string, animalId: string, readyAt: Date | null, amount: number, health: number) {
   await client.query(
-    'UPDATE farm_animals SET product_ready_at = $3, watered = false WHERE player_uid = $1 AND animal_id = $2',
-    [playerUid, animalId, readyAt],
+    'UPDATE farm_animals SET product_ready_at = $3, watered = false, produced_units = produced_units + $4, health = $5 WHERE player_uid = $1 AND animal_id = $2',
+    [playerUid, animalId, readyAt, amount, health],
   );
+}
+
+export function animalFeedCost(species: AnimalSpecies) {
+  return species === 'cow' || species === 'buffalo' ? 2 : 1;
+}
+
+export function incubatesEggs(species: AnimalSpecies) {
+  return animalProduction[species].product === 'eggs';
 }
