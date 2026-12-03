@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000043 before using the current farming API.
+Apply migrations through 000044 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -425,3 +425,11 @@ wear is below three, tier-two batches yield one additional primary
 output unit. At six wear, service is required before queuing more work.
 Existing batch deadlines and outputs survive upgrades and maintenance.
 An optional warehouse expansion increases storage from 40 to 80 units.
+
+### Phase 13 economy
+
+Farm snapshots report seven UTC days of revenue, gross expenses, refunds,
+net cash flow and estimated sellable inventory value. The crop quote uses
+the next inventory grade, the town's residents and jobs, season, stock
+and completed local sales. Saturated demand reduces the quote within the
+crop's price band. Sale receipts replay the original ledger-backed result.

@@ -1,0 +1,45 @@
+export type EconomyMetrics = {
+  periodEnd: string;
+  periodStart: string;
+  revenue: number;
+  expenses: number;
+  refunds: number;
+  sold: Record<string, number>;
+};
+
+type TownDemand = { residents: number; served: { jobs: number }; wellbeing: number };
+
+export function localCropPrices<Crop extends string>(
+  base: Record<Crop, number>, current: Record<Crop, number>, metrics: EconomyMetrics | undefined,
+  town: TownDemand, stock: Record<Crop, number>, now: Date,
+): Record<Crop, number> {
+  const quotes = { ...current };
+  if (!metrics) return quotes;
+  const month = now.getUTCMonth();
+  const seasonalProduce = month >= 5 && month <= 7;
+  const established = town.residents >= 6;
+  for (const crop of Object.keys(quotes) as Crop[]) {
+    const isFresh = crop === 'fruit' || crop === 'vegetables';
+    const demand = 4 + Math.floor(town.residents / 6) + Math.floor(town.served.jobs / 4)
+      + Number(isFresh && town.wellbeing >= 65);
+    const sold = metrics.sold[crop] ?? 0;
+    const supplySurplus = stock[crop] >= demand * 3;
+    const priority = established && sold < demand && !supplySurplus && (!isFresh || seasonalProduce);
+    const marketDelta = sold >= demand ? -1 : priority ? 1 : 0;
+    const distance = Math.max(1, Math.ceil(base[crop] * 0.3));
+    const lower = Math.max(1, base[crop] - distance);
+    // Preserve the existing grade premium as part of the quote, within this bounded market range.
+    quotes[crop] = Math.max(lower, Math.min(base[crop] + distance, current[crop] + marketDelta));
+  }
+  return quotes;
+}
+
+export function economyTotals(metrics: EconomyMetrics, inventoryValue: number) {
+  const { periodStart, periodEnd, revenue, expenses, refunds } = metrics;
+  return {
+    periodStart, periodEnd, revenue, expenses, refunds,
+    netProfit: revenue - expenses + refunds,
+    cashFlow: revenue - expenses + refunds,
+    inventoryValue,
+  };
+}
