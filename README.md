@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000037 before using the current farming API.
+Apply migrations through 000040 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -383,3 +383,17 @@ locks. Starting, changing or collecting work updates the indexed timer
 queue transactionally. One timer is retained per active slot. Readiness and
 claim validation use the database clock even while the backlog is draining.
 Completing a timer does not grant stock, start another cycle or charge coins.
+
+### Phase 11 livestock and poultry
+
+The farm expansion provides species-specific facilities for cows, sheep,
+ducks and buffalo. Each species has its own shelter capacity and the overall
+herd limit still applies. Breeding reserves a shelter space. The hatchery
+enables duck incubation and shortens chicken and duck incubation. Breeding
+still requires an eligible pair and consumes one stored egg for poultry.
+
+Mixing one corn, one barley and one soybean prepares two poultry rations,
+up to six stored rations. The background worker uses one prefunded ration
+per automatic cycle and collects that cycle's eggs. It processes at most
+one poultry transition per farm in a batch, using the same farm-row lock
+as manual commands. Manual cycles remain available.
