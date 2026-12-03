@@ -10,14 +10,14 @@ import { orderState, planTownOrder } from '../dist/town-orders.js';
 test('contract rewards follow UTC demand bands and honor the displayed day', () => {
   const friday = new Date('2026-11-27T23:59:59Z');
   const saturday = new Date('2026-11-28T00:00:00Z');
-  const weekday = orderState(friday, 5, []);
-  const weekend = orderState(saturday, 5, []);
+  const weekday = orderState(friday, { residents: 5 }, []);
+  const weekend = orderState(saturday, { residents: 5 }, []);
   const bread = (state) => state.offers.find((offer) => offer.key === 'bread_supply');
   assert.equal(bread(weekday).reward, 30);
   assert.equal(bread(weekend).reward, 36);
   const inventory = { wheat: 0, flour: 0, milk: 0, bread: 1 };
-  assert.equal(planTownOrder('bread_supply', weekday.date, saturday, 5, [], inventory), 'town_order_expired');
-  assert.equal(planTownOrder('bread_supply', weekend.date, saturday, 5, [], inventory).reward, bread(weekend).reward);
+  assert.equal(planTownOrder('bread_supply', weekday.date, saturday, { residents: 5 }, [], inventory, {}), 'town_order_expired');
+  assert.equal(planTownOrder('bread_supply', weekend.date, saturday, { residents: 5 }, [], inventory, {}).reward, bread(weekend).reward);
 });
 
 test('town buildings charge once and residents arrive from server time', async (t) => {

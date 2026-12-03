@@ -121,3 +121,46 @@ test('factory queues, warehouse limits and sales persist across sessions without
   assert.equal(rations.livestock.hatchery.feed, 2);
   assert.equal(rations.industry.stock.animal_feed, 2);
 });
+
+test('dairy expiration starts at batch readiness and oldest fresh lots sell first', async (t) => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const uid = randomUUID();
+  const store = new FarmStore(pool);
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
+    } finally {
+      await pool.end();
+    }
+  });
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, milk) VALUES ($1, 100, 6)', [uid]);
+  const apply = async (state, action, industryCode) => {
+    const result = await store.execute(uid, { action, commandId: randomUUID(), expectedRevision: state.revision, industryCode });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return result.state;
+  };
+  let state = await apply({ revision: 0 }, 'buy_parcel');
+  state = await apply(state, 'build_factory_service', 'cold_storage');
+  state = await apply(state, 'build_factory', 'dairy');
+  state = await apply(state, 'queue_factory_batch', 'make_yogurt');
+  await pool.query("UPDATE farm_factory_batches SET ready_at = now() - interval '2 days' WHERE player_uid = $1", [uid]);
+  state = await apply(state, 'collect_factory_batch', 'dairy');
+  assert.deepEqual(state.industry.stock, {});
+  assert.deepEqual(state.industry.batches, []);
+
+  state = await apply(state, 'queue_factory_batch', 'make_yogurt');
+  const { rows: [first] } = await pool.query(`UPDATE farm_factory_batches
+    SET ready_at = date_trunc('milliseconds', now() - interval '1 hour')
+    WHERE player_uid = $1 RETURNING ready_at`, [uid]);
+  state = await apply(state, 'collect_factory_batch', 'dairy');
+  assert.equal(Date.parse(state.industry.freshness.yogurt), first.ready_at.getTime() + 86_400_000);
+  state = await apply(state, 'queue_factory_batch', 'make_yogurt');
+  await pool.query("UPDATE farm_factory_batches SET ready_at = now() - interval '1 second' WHERE player_uid = $1", [uid]);
+  state = await apply(state, 'collect_factory_batch', 'dairy');
+  state = await apply(state, 'sell_factory_product', 'yogurt');
+  assert.equal(state.industry.stock.yogurt, 3);
+  assert.equal(Date.parse(state.industry.freshness.yogurt), first.ready_at.getTime() + 86_400_000);
+  state = await apply(state, 'sell_factory_product', 'yogurt');
+  assert.equal(state.industry.stock.yogurt, 2);
+  assert.ok(Date.parse(state.industry.freshness.yogurt) > first.ready_at.getTime() + 86_400_000);
+});
