@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000045 before using the current farming API.
+Apply migrations through 000047 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -448,3 +448,22 @@ Expired units are excluded from stock, sales and contracts. Factory
 sales and contracts consume the earliest-expiring lots first. A batch
 collected after its shelf life clears its queue slot without adding
 expired goods. Existing stock retains its previous shelf behavior.
+
+### Phase 14 city growth
+
+Migration 000046 adds apartments, grocery stores, restaurants,
+pharmacies, colleges, logistics yards, fire stations and community
+centers. Apartments require enough water, power and wastewater capacity
+to build, then wait for jobs, education, healthcare and safety capacity
+before starting one arrival per minute. Grocery stores and restaurants
+expand the retail coverage used by local market demand.
+
+Migration 000047 adds zoned construction sites and an east district
+openable by bridge. New city buildings require a matching vacant site.
+Starter construction still accepts an omitted site. Utility hubs add
+water and power capacity and waste centers expand wastewater service.
+
+City operating costs are computed from buildings placed on assigned sites.
+The player funds each UTC week once through the wallet ledger. A zoned
+apartment needs that funding, adequate infrastructure and essential
+services before move-in begins. Ongoing occupancy uses server timestamps.

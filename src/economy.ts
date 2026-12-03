@@ -7,7 +7,7 @@ export type EconomyMetrics = {
   sold: Record<string, number>;
 };
 
-type TownDemand = { residents: number; served: { jobs: number }; wellbeing: number };
+type TownDemand = { residents: number; served: { jobs: number; retail?: number }; wellbeing: number };
 
 export function localCropPrices<Crop extends string>(
   base: Record<Crop, number>, current: Record<Crop, number>, metrics: EconomyMetrics | undefined,
@@ -21,7 +21,7 @@ export function localCropPrices<Crop extends string>(
   for (const crop of Object.keys(quotes) as Crop[]) {
     const isFresh = crop === 'fruit' || crop === 'vegetables';
     const demand = 4 + Math.floor(town.residents / 6) + Math.floor(town.served.jobs / 4)
-      + Number(isFresh && town.wellbeing >= 65);
+      + Math.floor((town.served.retail ?? 0) / 4) + Number(isFresh && town.wellbeing >= 65);
     const sold = metrics.sold[crop] ?? 0;
     const supplySurplus = stock[crop] >= demand * 3;
     const priority = established && sold < demand && !supplySurplus && (!isFresh || seasonalProduce);
