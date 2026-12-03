@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000040 before using the current farming API.
+Apply migrations through 000041 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -397,3 +397,15 @@ up to six stored rations. The background worker uses one prefunded ration
 per automatic cycle and collects that cycle's eggs. It processes at most
 one poultry transition per farm in a batch, using the same farm-row lock
 as manual commands. Manual cycles remain available.
+
+The meat processor unlocks after expansion. Converting a mature animal
+requires an idle production timer and no active breeding participation.
+The conversion frees housing, adds species-specific meat stock and retains
+the animal's permanent pedigree record. The farm snapshot includes the
+16 most recently processed records. Relatedness checks use the full
+indexed ancestry records.
+
+Offspring inherit yield, growth, resistance and temperament scores in
+the range 0–4 with bounded server-side variation. Yield affects manual
+and automatic collection. Growth affects maturity duration, resistance
+reduces health loss and temperament improves breeding condition.

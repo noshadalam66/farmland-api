@@ -9,6 +9,8 @@ export const animalPrices: Record<AnimalSpecies, number> = { goat: 12, chicken: 
 export const animalCapacity = 8;
 export const treatmentPrice = 3;
 export const hatcheryPrice = 18;
+export const meatProcessorPrice = 20;
+export const meatYield = { goat: 2, chicken: 1, cow: 4, sheep: 2, duck: 1, buffalo: 5 } as const;
 export const poultryFeedLimit = 6;
 export const housing = {
   goat: { name: 'Goat barn', capacity: 4 },
@@ -24,8 +26,8 @@ export function housingOccupancy(animals: Animal[], breeding: Breeding | null, s
     + Number(Boolean(breeding && animals.some((animal) => animal.animalId === breeding.motherId && animal.species === species)));
 }
 export const breedingHealthMinimum = 50;
-export const animalProductPrices = { milk: 5, eggs: 3, wool: 6 } as const;
-export const animalSaleActions = ['sell_milk', 'sell_eggs', 'sell_wool'] as const;
+export const animalProductPrices = { milk: 5, eggs: 3, wool: 6, meat: 7 } as const;
+export const animalSaleActions = ['sell_milk', 'sell_eggs', 'sell_wool', 'sell_meat'] as const;
 export type AnimalSaleAction = typeof animalSaleActions[number];
 export const animalProduction = {
   goat: { product: 'milk', milliseconds: 90_000, baseYield: 1 },
@@ -52,6 +54,8 @@ export type Animal = {
   bornAt?: string | null;
   purchasePrice?: number | null;
   automatedCycle?: true;
+  processedAt?: string;
+  traits?: { yield: number; growth: number; resistance: number; temperament: number };
 };
 
 export type Breeding = {
@@ -67,6 +71,10 @@ const animalJson = `jsonb_build_object(
   'animalId', animal_id, 'species', species, 'sex', sex, 'health', health, 'bornAt', ${utc('born_at')}, 'purchasePrice', purchase_price,
   'acquiredAt', ${utc('acquired_at')}, 'productReadyAt', ${utc('product_ready_at')},
   'motherId', mother_id, 'fatherId', father_id, 'matureAt', ${utc('mature_at')})
+  || CASE WHEN processed_at IS NOT NULL THEN jsonb_build_object('processedAt', ${utc('processed_at')}) ELSE '{}'::jsonb END
+  || CASE WHEN yield_trait + growth_trait + resistance_trait + temperament_trait > 0 THEN
+     jsonb_build_object('traits', jsonb_build_object('yield', yield_trait, 'growth', growth_trait,
+       'resistance', resistance_trait, 'temperament', temperament_trait)) ELSE '{}'::jsonb END
   || CASE WHEN produced_units > 0 THEN jsonb_build_object('producedUnits', produced_units) ELSE '{}'::jsonb END
   || CASE WHEN automated_cycle THEN '{"automatedCycle":true}'::jsonb ELSE '{}'::jsonb END
   || CASE WHEN watered THEN '{"watered":true}'::jsonb ELSE '{}'::jsonb END
@@ -74,7 +82,13 @@ const animalJson = `jsonb_build_object(
 
 export const animalRosterExpression = `COALESCE((
   SELECT jsonb_agg(${animalJson} ORDER BY acquired_at, animal_id)
-  FROM farm_animals WHERE player_uid = player.uid
+  FROM farm_animals WHERE player_uid = player.uid AND processed_at IS NULL
+), '[]'::jsonb)`;
+
+export const processedAnimalsExpression = `COALESCE((
+  SELECT jsonb_agg(${animalJson} ORDER BY processed_at DESC, animal_id)
+  FROM (SELECT * FROM farm_animals WHERE player_uid = player.uid AND processed_at IS NOT NULL
+    ORDER BY processed_at DESC, animal_id LIMIT 16) AS recent
 ), '[]'::jsonb)`;
 
 export const breedingExpression = `(
@@ -88,40 +102,39 @@ export async function createAnimal(client: PoolClient, playerUid: string, specie
   const females = sameSpecies.filter((animal) => animal.sex === 'female').length;
   const sex = parents ? (randomInt(2) === 0 ? 'female' : 'male')
     : females * 2 <= sameSpecies.length ? 'female' : 'male';
-  const matureAt = parents && now ? new Date(now.getTime() + 120_000) : null;
   const parentTraits = parents ? animals.filter((animal) =>
     animal.animalId === parents.motherId || animal.animalId === parents.fatherId) : [];
   const inherited = parentTraits.reduce((total, parent) => total + (parent.productionTrait ?? 0), 0);
   const trait = parents ? Math.max(0, Math.min(4, Math.round(inherited / 2) + randomInt(-1, 2))) : 0;
+  const inheritedTrait = (key: keyof NonNullable<Animal['traits']>) => parents
+    ? Math.max(0, Math.min(4, Math.round(parentTraits.reduce((sum, parent) => sum + (parent.traits?.[key] ?? 0), 0) / 2)
+        + randomInt(-1, 2))) : 0;
+  const traits = { yield: inheritedTrait('yield'), growth: inheritedTrait('growth'),
+    resistance: inheritedTrait('resistance'), temperament: inheritedTrait('temperament') };
+  const matureAt = parents && now ? new Date(now.getTime() + 120_000 - traits.growth * 6_000) : null;
   const { rows: [{ animal }] } = await client.query<{ animal: Animal }>(
-    `INSERT INTO farm_animals (player_uid, species, sex, mother_id, father_id, mature_at, production_trait, born_at, purchase_price)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${animalJson} AS animal`,
-    [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null, matureAt, trait, parents ? now : null, parents ? 0 : animalPrices[species]],
+    `INSERT INTO farm_animals (player_uid, species, sex, mother_id, father_id, mature_at, production_trait, born_at, purchase_price,
+       yield_trait, growth_trait, resistance_trait, temperament_trait)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING ${animalJson} AS animal`,
+    [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null, matureAt, trait, parents ? now : null, parents ? 0 : animalPrices[species],
+      traits.yield, traits.growth, traits.resistance, traits.temperament],
   );
   return animal;
 }
 
-export function eligiblePair(animals: Animal[], first: Animal, second: Animal, now: Date): boolean {
+export async function eligiblePair(client: PoolClient, playerUid: string, first: Animal, second: Animal, now: Date): Promise<boolean> {
   if (first.animalId === second.animalId || first.species !== second.species || first.sex === second.sex ||
-      (first.health ?? 80) < breedingHealthMinimum || (second.health ?? 80) < breedingHealthMinimum ||
+      (first.health ?? 80) + (first.traits?.temperament ?? 0) * 2 < breedingHealthMinimum ||
+      (second.health ?? 80) + (second.traits?.temperament ?? 0) * 2 < breedingHealthMinimum ||
       (first.matureAt && Date.parse(first.matureAt) > now.getTime()) ||
       (second.matureAt && Date.parse(second.matureAt) > now.getTime())) return false;
-  const byId = new Map(animals.map((animal) => [animal.animalId, animal]));
-  function family(id: string): Set<string> {
-    const members = new Set<string>();
-    const pending = [id];
-    while (pending.length) {
-      const member = pending.pop()!;
-      if (members.has(member)) continue;
-      members.add(member);
-      const animal = byId.get(member);
-      if (animal?.motherId) pending.push(animal.motherId);
-      if (animal?.fatherId) pending.push(animal.fatherId);
-    }
-    return members;
-  }
-  const relatives = family(first.animalId);
-  return ![...family(second.animalId)].some((id) => relatives.has(id));
+  const related = await client.query(
+    `SELECT 1 FROM farm_animal_ancestors AS first
+     JOIN farm_animal_ancestors AS second USING (player_uid, ancestor_id)
+     WHERE player_uid = $1 AND first.animal_id = $2 AND second.animal_id = $3 LIMIT 1`,
+    [playerUid, first.animalId, second.animalId],
+  );
+  return related.rowCount === 0;
 }
 
 export async function setProductionTimer(client: PoolClient, playerUid: string, animalId: string, readyAt: Date | null, amount: number, health: number) {

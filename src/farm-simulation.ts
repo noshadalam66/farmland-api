@@ -31,9 +31,10 @@ export async function processPoultryAutomation(pool: Pool): Promise<number> {
        FROM starter_farms AS farm
        CROSS JOIN LATERAL (
          SELECT animal_id, automated_cycle AS collect, health, watered,
-           CASE WHEN watered AND health >= 50 THEN 2 ELSE 1 END AS egg_count
+           1 + CASE WHEN watered AND health >= 50 THEN 1 ELSE 0 END
+             + CASE WHEN yield_trait >= 3 THEN 1 ELSE 0 END AS egg_count
          FROM farm_animals
-         WHERE player_uid = farm.player_uid AND species IN ('chicken', 'duck')
+         WHERE player_uid = farm.player_uid AND processed_at IS NULL AND species IN ('chicken', 'duck')
            AND ((automated_cycle AND product_ready_at <= statement_timestamp())
              OR (farm.poultry_feed > 0 AND product_ready_at IS NULL
                AND (mature_at IS NULL OR mature_at <= statement_timestamp())))
@@ -55,10 +56,10 @@ export async function processPoultryAutomation(pool: Pool): Promise<number> {
            automated_cycle = NOT candidate.collect,
            watered = false,
            health = CASE WHEN NOT candidate.collect THEN animal.health
-             WHEN animal.watered THEN LEAST(100, animal.health + 5) ELSE GREATEST(0, animal.health - 10) END,
+             WHEN animal.watered THEN LEAST(100, animal.health + 5) ELSE GREATEST(0, animal.health - 10 + animal.resistance_trait) END,
            produced_units = animal.produced_units + CASE WHEN candidate.collect THEN candidate.egg_count ELSE 0 END
        FROM eligible AS candidate
-       WHERE animal.animal_id = candidate.animal_id AND animal.player_uid = candidate.player_uid
+       WHERE animal.processed_at IS NULL AND animal.animal_id = candidate.animal_id AND animal.player_uid = candidate.player_uid
          AND animal.health = candidate.health AND animal.watered = candidate.watered
          AND ((candidate.collect AND animal.automated_cycle AND animal.product_ready_at <= statement_timestamp())
            OR (NOT candidate.collect AND animal.product_ready_at IS NULL))
