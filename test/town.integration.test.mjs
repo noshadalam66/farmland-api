@@ -99,10 +99,10 @@ test('town buildings charge once and residents arrive from server time', async (
   await pool.query("UPDATE farm_town_buildings SET built_at = now() - interval '24 hours' WHERE player_uid = $1 AND kind = 'cottage'", [uid]);
   const grown = (await load('second')).json();
   assert.equal(grown.town.residents, 6);
-  assert.deepEqual(grown.town.capacities, { water: 12, power: 0, wastewater: 0, jobs: 4, education: 6, health: 8, recreation: 0 });
-  assert.deepEqual(grown.town.served, { water: 6, power: 0, wastewater: 0, jobs: 4, education: 6, health: 6, recreation: 0 });
+  assert.deepEqual(grown.town.capacities, { water: 12, power: 0, wastewater: 0, jobs: 4, education: 6, health: 8, recreation: 0, safety: 0, retail: 0 });
+  assert.deepEqual(grown.town.served, { water: 6, power: 0, wastewater: 0, jobs: 4, education: 6, health: 6, recreation: 0, safety: 0, retail: 0 });
   assert.equal(grown.town.wellbeing, 77);
-  assert.deepEqual((await load('other')).json().town.served, { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0 });
+  assert.deepEqual((await load('other')).json().town.served, { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0, safety: 0, retail: 0 });
 
   const weekend = [0, 6].includes(new Date(grown.serverTime).getUTCDay());
   const demandReward = (base) => weekend ? base + Math.floor(base / 5) : base;
@@ -184,14 +184,14 @@ test('town buildings charge once and residents arrive from server time', async (
 
   await build('school');
   assert.equal(next.town.waitingHousingCapacity, 0);
-  assert.deepEqual(next.town.cohorts, { cottage: 6, rowhouse: 0 });
+  assert.deepEqual(next.town.cohorts, { cottage: 6, rowhouse: 0, apartment: 0 });
   assert.equal(Date.parse(next.town.nextResidentAt) - Date.parse(next.serverTime), 60_000);
   assert.ok(next.town.buildings.filter((building) => building.kind === 'rowhouse')
     .every((building) => building.moveInAt === next.serverTime));
   await pool.query("UPDATE farm_town_buildings SET move_in_at = now() - interval '1 hour' WHERE player_uid = $1 AND kind = 'rowhouse'", [uid]);
   const resumed = (await load('second')).json();
   assert.equal(resumed.town.residents, 18);
-  assert.deepEqual(resumed.town.cohorts, { cottage: 6, rowhouse: 12 });
+  assert.deepEqual(resumed.town.cohorts, { cottage: 6, rowhouse: 12, apartment: 0 });
   assert.equal(resumed.town.nextResidentAt, null);
   assert.equal(resumed.town.served.power, 18);
   assert.equal(resumed.town.served.wastewater, 18);
@@ -213,4 +213,53 @@ test('town buildings charge once and residents arrive from server time', async (
   assert.ok(next.town.wellbeing <= 100);
   assert.deepEqual((await load('second')).json().town, next.town);
 
+});
+
+test('city apartments wait for staffing, safety and utilities before residents arrive', async (t) => {
+  const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const uid = randomUUID();
+  const store = new FarmStore(pool);
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
+    } finally {
+      await pool.end();
+    }
+  });
+  await pool.query('INSERT INTO starter_farms (player_uid, coins) VALUES ($1, 300)', [uid]);
+  const action = (name, revision, building) =>
+    ({ action: name, expectedRevision: revision, building, commandId: randomUUID() });
+  const expansion = await store.execute(uid, action('buy_parcel', 0));
+  assert.equal(expansion.ok, true);
+  await pool.query(`INSERT INTO farm_town_buildings (player_uid, kind, built_at)
+    SELECT $1, kind, now() - interval '1 day'
+    FROM unnest(ARRAY['road','road_extension','cottage','cottage','cottage','water_tower',
+      'water_tower','water_treatment','water_treatment','power_station','power_station']) AS kind`, [uid]);
+  const city = await store.load(uid);
+  const apartment = action('build_town', city.revision, 'apartment');
+  const [built, replay] = await Promise.all([store.execute(uid, apartment), store.execute(uid, apartment)]);
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.deepEqual(replay, built);
+  assert.equal(built.state.town.waitingHousingCapacity, 8);
+  assert.deepEqual(built.state.town.missingCityServices, ['jobs', 'education', 'health', 'safety']);
+  assert.equal(built.state.town.cohorts.apartment, 0);
+  const locked = await store.execute(uid, action('build_town', built.state.revision, 'restaurant'));
+  assert.equal(locked.code, 'town_requires_building');
+
+  let state = built.state;
+  for (const kind of ['grocery', 'restaurant', 'logistics_yard', 'clinic', 'school', 'college', 'fire_station']) {
+    const result = await store.execute(uid, action('build_town', state.revision, kind));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    state = result.state;
+  }
+  assert.equal(state.town.waitingHousingCapacity, 0);
+  assert.equal(state.town.cohorts.apartment, 0);
+  assert.equal(state.town.served.retail, 9);
+  assert.equal(state.town.served.safety, 9);
+  assert.ok(state.town.nextResidentAt);
+  await pool.query(`UPDATE farm_town_buildings SET built_at = now() - interval '1 day', move_in_at = now() - interval '2 minutes 5 seconds'
+    WHERE player_uid = $1 AND kind = 'apartment'`, [uid]);
+  const reopened = await store.load(uid);
+  assert.equal(reopened.town.cohorts.apartment, 2);
+  assert.equal(reopened.town.residents, 11);
 });

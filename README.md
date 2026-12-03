@@ -448,3 +448,12 @@ Expired units are excluded from stock, sales and contracts. Factory
 sales and contracts consume the earliest-expiring lots first. A batch
 collected after its shelf life clears its queue slot without adding
 expired goods. Existing stock retains its previous shelf behavior.
+
+### Phase 14 city growth
+
+Migration 000046 adds apartments, grocery stores, restaurants,
+pharmacies, colleges, logistics yards, fire stations and community
+centers. Apartments require enough water, power and wastewater capacity
+to build, then wait for jobs, education, healthcare and safety capacity
+before starting one arrival per minute. Grocery stores and restaurants
+expand the retail coverage used by local market demand.
