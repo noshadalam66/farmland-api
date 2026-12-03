@@ -24,6 +24,58 @@ export async function completeDueFarmTimers(pool: Pool, limit = batchSize): Prom
   return result.rowCount ?? 0;
 }
 
+export async function processPoultryAutomation(pool: Pool): Promise<number> {
+  const result = await pool.query(
+    `WITH eligible AS MATERIALIZED (
+       SELECT farm.player_uid, choice.animal_id, choice.collect, choice.egg_count, choice.health, choice.watered
+       FROM starter_farms AS farm
+       CROSS JOIN LATERAL (
+         SELECT animal_id, automated_cycle AS collect, health, watered,
+           CASE WHEN watered AND health >= 50 THEN 2 ELSE 1 END AS egg_count
+         FROM farm_animals
+         WHERE player_uid = farm.player_uid AND species IN ('chicken', 'duck')
+           AND ((automated_cycle AND product_ready_at <= statement_timestamp())
+             OR (farm.poultry_feed > 0 AND product_ready_at IS NULL
+               AND (mature_at IS NULL OR mature_at <= statement_timestamp())))
+         ORDER BY automated_cycle DESC, product_ready_at, animal_id
+         LIMIT 1
+       ) AS choice
+       WHERE farm.hatchery_owned
+         AND (farm.poultry_feed > 0 OR farm.player_uid IN (
+           SELECT player_uid FROM farm_animals
+           WHERE automated_cycle AND product_ready_at <= statement_timestamp()
+         ))
+       ORDER BY farm.player_uid
+       LIMIT $1 FOR UPDATE OF farm SKIP LOCKED
+     ), changed AS (
+       UPDATE farm_animals AS animal
+       SET product_ready_at = CASE WHEN candidate.collect THEN NULL ELSE statement_timestamp()
+           + make_interval(secs => (CASE animal.species WHEN 'duck' THEN 75 ELSE 60 END)
+             * (40 - animal.production_trait) / 40.0) END,
+           automated_cycle = NOT candidate.collect,
+           watered = false,
+           health = CASE WHEN NOT candidate.collect THEN animal.health
+             WHEN animal.watered THEN LEAST(100, animal.health + 5) ELSE GREATEST(0, animal.health - 10) END,
+           produced_units = animal.produced_units + CASE WHEN candidate.collect THEN candidate.egg_count ELSE 0 END
+       FROM eligible AS candidate
+       WHERE animal.animal_id = candidate.animal_id AND animal.player_uid = candidate.player_uid
+         AND animal.health = candidate.health AND animal.watered = candidate.watered
+         AND ((candidate.collect AND animal.automated_cycle AND animal.product_ready_at <= statement_timestamp())
+           OR (NOT candidate.collect AND animal.product_ready_at IS NULL))
+       RETURNING animal.player_uid, candidate.collect,
+         candidate.egg_count
+     )
+     UPDATE starter_farms AS farm
+     SET revision = revision + 1,
+         eggs = eggs + CASE WHEN changed.collect THEN changed.egg_count ELSE 0 END,
+         poultry_feed = poultry_feed - CASE WHEN changed.collect THEN 0 ELSE 1 END
+     FROM changed
+     WHERE farm.player_uid = changed.player_uid`,
+    [batchSize],
+  );
+  return result.rowCount ?? 0;
+}
+
 export function startFarmSimulation(pool: Pool, reportError: (error: unknown) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
@@ -31,7 +83,10 @@ export function startFarmSimulation(pool: Pool, reportError: (error: unknown) =>
   function schedule() {
     if (stopped) return;
     timer = setTimeout(() => {
-      running = completeDueFarmTimers(pool).then(() => {}, reportError).finally(schedule);
+      running = completeDueFarmTimers(pool)
+        .then(() => processPoultryAutomation(pool))
+        .then(() => {}, reportError)
+        .finally(schedule);
     }, intervalMs);
     timer.unref();
   }

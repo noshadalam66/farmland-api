@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createApp } from '../dist/app.js';
-import { completeDueFarmTimers } from '../dist/farm-simulation.js';
+import { completeDueFarmTimers, processPoultryAutomation } from '../dist/farm-simulation.js';
 import { FarmStore } from '../dist/farm.js';
 
 test('farm commands preserve progress across sessions and retries', async (t) => {
@@ -729,7 +729,7 @@ test('expanded livestock and wool work across farm revisions', async (t) => {
       await pool.end();
     }
   });
-  await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 100, 5)', [uid]);
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 120, 5)', [uid]);
 
   const command = (action, expectedRevision, fields = {}) => ({ action, expectedRevision, commandId: randomUUID(), ...fields });
   async function apply(action, revision, fields) {
@@ -772,4 +772,48 @@ test('expanded livestock and wool work across farm revisions', async (t) => {
   assert.deepEqual(await store.execute(uid, treat), treated);
   const duplicate = await store.execute(uid, command('treat_animal', treated.state.revision, { animalId: sheep.animalId }));
   assert.equal(duplicate.code, 'animal_treatment_unneeded');
+
+  const duck = treated.state.livestock.animals.find((animal) => animal.species === 'duck');
+  assert.equal(duck.purchasePrice, treated.state.livestock.prices.duck);
+  const prerequisite = await store.execute(uid, command('queue_poultry_feed', treated.state.revision));
+  assert.equal(prerequisite.code, 'hatchery_required');
+  const built = await apply('build_hatchery', treated.state.revision);
+  await pool.query('UPDATE starter_farms SET corn = 1, barley = 1, soybean = 1 WHERE player_uid = $1', [uid]);
+  const queued = await apply('queue_poultry_feed', built.revision);
+  assert.equal(queued.livestock.hatchery.feed, 2);
+  assert.equal(queued.inventory.corn, 0);
+
+  await Promise.all([processPoultryAutomation(pool), processPoultryAutomation(pool)]);
+  let automatic = await store.load(uid);
+  assert.equal(automatic.livestock.hatchery.feed, 1);
+  assert.equal(automatic.livestock.animals.find((animal) => animal.animalId === duck.animalId).automatedCycle, true);
+  assert.equal(automatic.inventory.eggs, 0);
+  await pool.query("UPDATE farm_animals SET product_ready_at = now() - interval '1 second' WHERE animal_id = $1", [duck.animalId]);
+  await processPoultryAutomation(pool);
+  automatic = await store.load(uid);
+  assert.equal(automatic.inventory.eggs, 1);
+  assert.equal(automatic.livestock.hatchery.feed, 1);
+  assert.equal(automatic.livestock.animals.find((animal) => animal.animalId === duck.animalId).producedUnits, 1);
+  await processPoultryAutomation(pool);
+  automatic = await store.load(uid);
+  assert.equal(automatic.livestock.hatchery.feed, 0);
+  await pool.query("UPDATE farm_animals SET product_ready_at = now() - interval '1 second' WHERE animal_id = $1", [duck.animalId]);
+  await Promise.all([processPoultryAutomation(pool), processPoultryAutomation(pool)]);
+  automatic = await store.load(uid);
+  assert.equal(automatic.inventory.eggs, 2);
+  assert.equal(automatic.livestock.animals.find((animal) => animal.animalId === duck.animalId).productReadyAt, null);
+  assert.equal(await processPoultryAutomation(pool), 0);
+
+  const pair = await apply('buy_animal', automatic.revision, { species: 'duck' });
+  const mate = pair.livestock.animals.find((animal) => animal.species === 'duck' && animal.animalId !== duck.animalId);
+  const incubating = await apply('start_breeding', pair.revision, { animalId: duck.animalId, partnerId: mate.animalId });
+  assert.equal(incubating.inventory.eggs, 1);
+  assert.equal(Date.parse(incubating.livestock.breeding.readyAt) - Date.parse(incubating.livestock.breeding.startedAt), 120_000);
+  await pool.query("UPDATE farm_breeding SET ready_at = now() - interval '1 second' WHERE player_uid = $1", [uid]);
+  const hatched = await apply('collect_offspring', incubating.revision);
+  const duckling = hatched.livestock.animals.find((animal) => animal.motherId === duck.animalId);
+  assert.equal(duckling.fatherId, mate.animalId);
+  assert.equal(duckling.bornAt, hatched.serverTime);
+  assert.equal(duckling.purchasePrice, 0);
+  assert.equal((await store.load(uid)).livestock.animals.find((animal) => animal.animalId === duckling.animalId).bornAt, duckling.bornAt);
 });
