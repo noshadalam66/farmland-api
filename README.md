@@ -467,3 +467,11 @@ City operating costs are computed from buildings placed on assigned sites.
 The player funds each UTC week once through the wallet ledger. A zoned
 apartment needs that funding, adequate infrastructure and essential
 services before move-in begins. Ongoing occupancy uses server timestamps.
+
+### Phase 15 progression
+
+Migration 000048 enables progress across farming, livestock, industry,
+settlement, trade, exploration and sustainability. For each track,
+the first five events in a UTC day give four XP each, the next five
+give one each, and later events still count toward achievements.
+The farm snapshot includes the current rank, next threshold and achievements.
