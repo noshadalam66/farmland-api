@@ -34,12 +34,15 @@ export function localCropPrices<Crop extends string>(
   return quotes;
 }
 
-export function economyTotals(metrics: EconomyMetrics, inventoryValue: number) {
+export function economyTotals(metrics: EconomyMetrics, inventoryValue: number, contracts: { reward: number; fulfilled: boolean; unlocked: boolean }[]) {
   const { periodStart, periodEnd, revenue, expenses, refunds } = metrics;
+  const open = contracts.filter((offer) => offer.unlocked && !offer.fulfilled);
   return {
     periodStart, periodEnd, revenue, expenses, refunds,
     netProfit: revenue - expenses + refunds,
     cashFlow: revenue - expenses + refunds,
     inventoryValue,
+    openContracts: open.length,
+    openContractValue: open.reduce((total, offer) => total + offer.reward, 0),
   };
 }

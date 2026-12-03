@@ -60,3 +60,46 @@ test('daily crop saturation and seven-day finances share the transaction and rep
   assert.equal(refunded.finance.netProfit, sold.state.finance.netProfit);
   assert.deepEqual((await store.load(uid)).finance, refunded.finance);
 });
+
+test('retail, wholesale and export contracts require local capacity and sell only fresh goods', async (t) => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const uid = randomUUID();
+  const store = new FarmStore(pool);
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
+    } finally {
+      await pool.end();
+    }
+  });
+  await pool.query('INSERT INTO starter_farms (player_uid, coins) VALUES ($1, 100)', [uid]);
+  await pool.query("INSERT INTO farm_factory_stock VALUES ($1, 'yogurt', 4), ($1, 'packaged_rice', 4), ($1, 'clothing', 2)", [uid]);
+  await pool.query(`INSERT INTO farm_factory_fresh_lots (player_uid, product_code, quantity, expires_at)
+    VALUES ($1, 'yogurt', 2, now() - interval '1 second'), ($1, 'yogurt', 2, now() + interval '6 hours')`, [uid]);
+  const order = (state, orderKey) => ({ action: 'fulfil_town_order', commandId: randomUUID(),
+    expectedRevision: state.revision, orderDate: state.townOrders.date, orderKey });
+  const initial = await store.load(uid);
+  assert.equal(initial.industry.stock.yogurt, 2);
+  assert.equal((await store.execute(uid, order(initial, 'wholesale_rice'))).code, 'town_order_locked');
+  await pool.query(`INSERT INTO farm_town_buildings (player_uid, kind, built_at)
+    SELECT $1, kind, now() - interval '1 day' FROM unnest(ARRAY[
+      'road','road_extension','cottage','cottage','cottage','workshop'
+    ]) AS kind`, [uid]);
+  let state = await store.load(uid);
+  for (const [key, channel, product] of [['retail_yogurt', 'retail', 'yogurt'],
+    ['wholesale_rice', 'wholesale', 'packaged_rice'], ['export_clothing', 'export', 'clothing']]) {
+    const offer = state.townOrders.offers.find((row) => row.key === key);
+    assert.equal(offer.channel, channel);
+    assert.equal(offer.unlocked, true);
+    const cmd = order(state, key);
+    const [fulfilled, replay] = await Promise.all([store.execute(uid, cmd), store.execute(uid, cmd)]);
+    assert.equal(fulfilled.ok, true, JSON.stringify(fulfilled));
+    assert.deepEqual(replay, fulfilled);
+    assert.equal(fulfilled.state.wallet.coins - state.wallet.coins, offer.reward);
+    assert.equal(fulfilled.state.industry.stock[product], undefined);
+    state = fulfilled.state;
+    assert.equal((await store.execute(uid, order(state, key))).code, 'town_order_fulfilled');
+  }
+  assert.equal((await store.load(uid)).finance.revenue, state.wallet.coins - 100);
+  assert.deepEqual((await store.load(uid)).industry.freshness, {});
+});

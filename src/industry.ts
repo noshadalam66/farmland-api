@@ -62,6 +62,7 @@ const recipes = {
 const prices = { packaged_rice: 9, husk: 1, cheese: 15, butter: 13, yogurt: 7, fabric: 12, sugar: 13, cooking_oil: 20, meal: 2, canned_food: 5, milled_flour: 6, bran: 1, animal_feed: 6, clothing: 29, cake: 21,
   leather: 7, leather_goods: 19, packaged_meat: 10, commercial_bread: 12 };
 export const industryCodes = [...Object.keys(factories), ...Object.keys(recipes), ...Object.keys(prices), ...Object.keys(services)];
+const shelfLifeHours: Record<string, number> = { cheese: 72, butter: 72, yogurt: 24, packaged_meat: 48 };
 const queueLimit = 2;
 const stockLimit = 40;
 const maintenancePrice = 4;
@@ -79,6 +80,7 @@ export type Industry = {
   status: Partial<Record<FactoryCode, FactoryStatus>>;
   batches: { factory: FactoryCode; recipe: string; readyAt: string; quality: string }[];
   stock: Record<string, number>;
+  freshness: Record<string, string>;
 };
 export const industryExpression = `jsonb_build_object(
   'owned', COALESCE((SELECT jsonb_agg(factory_code ORDER BY factory_code) FROM farm_factories WHERE player_uid = player.uid), '[]'::jsonb),
@@ -89,8 +91,39 @@ export const industryExpression = `jsonb_build_object(
     'factory', factory_code, 'recipe', recipe_code, 'quality', quality,
     'readyAt', to_char(ready_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ORDER BY batch_id) FROM farm_factory_batches WHERE player_uid = player.uid), '[]'::jsonb),
-  'stock', COALESCE((SELECT jsonb_object_agg(product_code, quantity) FROM farm_factory_stock
-    WHERE player_uid = player.uid AND quantity > 0), '{}'::jsonb))`;
+  'stock', COALESCE((
+    SELECT jsonb_object_agg(product_code, available)
+    FROM (
+      SELECT stock.product_code, stock.quantity - COALESCE((
+        SELECT sum(lot.quantity) FROM farm_factory_fresh_lots AS lot
+        WHERE lot.player_uid = stock.player_uid AND lot.product_code = stock.product_code
+          AND lot.expires_at <= statement_timestamp()), 0) AS available
+      FROM farm_factory_stock AS stock WHERE stock.player_uid = player.uid AND stock.quantity > 0
+    ) AS live WHERE available > 0), '{}'::jsonb),
+  'freshness', COALESCE((SELECT jsonb_object_agg(product_code, expires_at)
+    FROM (SELECT product_code, min(expires_at) AS expires_at FROM farm_factory_fresh_lots
+      WHERE player_uid = player.uid AND expires_at > statement_timestamp() GROUP BY product_code) AS fresh), '{}'::jsonb))`;
+
+export async function consumeFactoryStock(client: PoolClient, uid: string, code: string, quantity: number) {
+  if (Object.hasOwn(shelfLifeHours, code)) {
+    const { rows } = await client.query<{ lot_id: string; quantity: number }>(
+      `SELECT lot_id, quantity FROM farm_factory_fresh_lots WHERE player_uid = $1 AND product_code = $2
+       ORDER BY expires_at, lot_id`, [uid, code]);
+    let remaining = quantity;
+    for (const lot of rows) {
+      if (remaining === 0) break;
+      if (lot.quantity <= remaining) {
+        await client.query('DELETE FROM farm_factory_fresh_lots WHERE lot_id = $1', [lot.lot_id]);
+        remaining -= lot.quantity;
+      } else {
+        await client.query('UPDATE farm_factory_fresh_lots SET quantity = quantity - $2 WHERE lot_id = $1', [lot.lot_id, remaining]);
+        remaining = 0;
+      }
+    }
+  }
+  await client.query('UPDATE farm_factory_stock SET quantity = quantity - $3 WHERE player_uid = $1 AND product_code = $2',
+    [uid, code, quantity]);
+}
 
 export function industryState(industry: Industry, unlocked: boolean, farm: Record<RawInput, number> & { meat_processor_owned: boolean }) {
   return { ...industry, factories, recipes, prices, queueLimit, stockLimit: storageLimit(industry),
@@ -158,8 +191,7 @@ export async function applyIndustryAction(client: PoolClient, uid: string, actio
       if (raw.length > 0) await client.query(`UPDATE starter_farms SET ${raw.map(([input], index) => `${input} = ${input} - $${index + 2}`).join(', ')}
         WHERE player_uid = $1`, [uid, ...raw.map(([, count]) => count)]);
       for (const [input, count] of manufactured) {
-        await client.query('UPDATE farm_factory_stock SET quantity = quantity - $3 WHERE player_uid = $1 AND product_code = $2',
-          [uid, input, count]);
+        await consumeFactoryStock(client, uid, input, count);
       }
       await client.query('UPDATE farm_factories SET wear = wear + 1 WHERE player_uid = $1 AND factory_code = $2',
         [uid, recipe.factory]);
@@ -179,19 +211,27 @@ export async function applyIndustryAction(client: PoolClient, uid: string, actio
         `SELECT batch_id, ready_at, outputs FROM farm_factory_batches WHERE player_uid = $1 AND factory_code = $2
          ORDER BY batch_id LIMIT 1`, [uid, code]);
       if (!batch || batch.ready_at > now) return 'factory_batch_not_ready';
+      const outputs = Object.fromEntries(Object.entries(batch.outputs).filter(([product]) =>
+        !Object.hasOwn(shelfLifeHours, product) || batch.ready_at.getTime() + shelfLifeHours[product] * 3_600_000 > now.getTime()));
       const total = (items: Record<string, number>) => Object.values(items).reduce((sum, amount) => sum + amount, 0);
-      if (total(industry.stock) + total(batch.outputs) > storageLimit(industry)) return 'factory_storage_full';
+      if (total(industry.stock) + total(outputs) > storageLimit(industry)) return 'factory_storage_full';
       await client.query(`INSERT INTO farm_factory_stock (player_uid, product_code, quantity)
         SELECT $1, key, value::integer FROM jsonb_each_text($2::jsonb)
         ON CONFLICT (player_uid, product_code) DO UPDATE SET quantity = farm_factory_stock.quantity + EXCLUDED.quantity`,
-      [uid, batch.outputs]);
+      [uid, outputs]);
+      for (const [product, quantity] of Object.entries(outputs)) {
+        if (!Object.hasOwn(shelfLifeHours, product)) continue;
+        const expiry = new Date(batch.ready_at.getTime() + shelfLifeHours[product] * 3_600_000);
+        await client.query(`INSERT INTO farm_factory_fresh_lots (player_uid, product_code, quantity, expires_at)
+          VALUES ($1, $2, $3, $4)`, [uid, product, quantity, expiry]);
+      }
       await client.query('DELETE FROM farm_factory_batches WHERE batch_id = $1', [batch.batch_id]);
       return { delta: 0 };
     }
     case 'sell_factory_product': {
       if (!owns(prices, code)) return 'invalid_industry_code';
       if (!industry.stock[code]) return 'factory_stock_empty';
-      await client.query('UPDATE farm_factory_stock SET quantity = quantity - 1 WHERE player_uid = $1 AND product_code = $2', [uid, code]);
+      await consumeFactoryStock(client, uid, code, 1);
       return { delta: prices[code], reason: 'factory_sale' };
     }
   }

@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000044 before using the current farming API.
+Apply migrations through 000045 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -433,3 +433,18 @@ net cash flow and estimated sellable inventory value. The crop quote uses
 the next inventory grade, the town's residents and jobs, season, stock
 and completed local sales. Saturated demand reduces the quote within the
 crop's price band. Sale receipts replay the original ledger-backed result.
+
+### Trade contracts and freshness
+
+Town retail, wholesale and export contracts reset at midnight UTC and
+can be fulfilled once per account per day. Unlocks use town population,
+staffed jobs and road access. Retail yogurt reward also responds to
+wellbeing. The finance panel shows all available contracts and their
+potential value.
+
+New yogurt, packaged meat, cheese and butter batches expire after 24,
+48, 72 and 72 hours respectively, measured from their ready timestamp.
+Expired units are excluded from stock, sales and contracts. Factory
+sales and contracts consume the earliest-expiring lots first. A batch
+collected after its shelf life clears its queue slot without adding
+expired goods. Existing stock retains its previous shelf behavior.

@@ -1,5 +1,5 @@
 import { economyTotals, localCropPrices, type EconomyMetrics } from './economy.js';
-import { applyIndustryAction, industryExpression, industryState, type Industry, type IndustryAction, type IndustryError } from './industry.js';
+import { applyIndustryAction, consumeFactoryStock, industryExpression, industryState, type Industry, type IndustryAction, type IndustryError } from './industry.js';
 import { loadWorldParcels } from './world-parcels.js';
 import type { Pool, PoolClient } from 'pg';
 import { animalCapacity, animalFeedCost, incubatesEggs, housing, housingOccupancy, hatcheryPrice, poultryFeedLimit, meatProcessorPrice, meatYield, processedAnimalsExpression, treatmentPrice, breedingHealthMinimum, animalProductPrices, animalPrices, animalProduction, animalRosterExpression, breedingExpression, createAnimal, eligiblePair, setProductionTimer,
@@ -180,7 +180,7 @@ function readSavedState(state: SavedFarmState): FarmState {
     mill: state.mill ?? millState(null),
     bakery: state.bakery ? { ...state.bakery, queuedReadyAt: state.bakery.queuedReadyAt ?? null } : bakeryState(null, state.mill?.owned === true),
     town: townState(state.town?.buildings ?? [], new Date(state.serverTime)),
-    townOrders: state.townOrders ?? orderState(new Date(state.serverTime), state.town?.residents ?? 0, []),
+    townOrders: state.townOrders ?? orderState(new Date(state.serverTime), state.town ?? { residents: 0 }, []),
     wallet: state.wallet ?? { coins: 0 },
     market: { ...state.market, sellPrices: { ...sellPrices, ...state.market?.sellPrices } },
     fieldQueueEnabled: true,
@@ -303,7 +303,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
     mill: millState(mill),
     bakery: bakeryState(bakery, mill !== null, farm.bakery_storage_upgraded),
     town,
-    townOrders: orderState(now, town.residents, fulfilled),
+    townOrders: orderState(now, town, fulfilled),
     serverTime: now.toISOString(),
   };
 }
@@ -318,7 +318,7 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
   const factoryValue = industry ? Object.entries(industry.stock).reduce((total, [code, amount]) =>
     total + amount * (industry.prices[code as keyof typeof industry.prices] ?? 0), 0) : 0;
   state.finance = economyTotals(metrics, localValue + animalGoodsValue + factoryValue
-    + farm.flour * state.mill.flourPrice + farm.bread * state.bakery.breadPrice);
+    + farm.flour * state.mill.flourPrice + farm.bread * state.bakery.breadPrice, state.townOrders.offers);
   return state;
 }
 
@@ -388,6 +388,7 @@ export class FarmStore {
     const { rows: [{ server_time: now }] } = await client.query<{ server_time: Date }>(
       'SELECT clock_timestamp() AS server_time',
     );
+    await client.query('SELECT expire_farm_factory_stock($1, $2)', [playerUid, now]);
     const { rows: [expansion] } = await client.query<PlotRow>(
       'SELECT planted_crop, queued_crop, planted_at, ready_at, watered, fertilized, rotated, irrigated, last_crop, seed_batch_id, queued_seed_batch_id, reserved_seed_coins, farmhand_used, soil_nutrients, pests_treated FROM farm_expansion_plots WHERE player_uid = $1',
       [playerUid],
@@ -753,18 +754,27 @@ export class FarmStore {
         break;
       }
       case 'fulfil_town_order': {
-        const offer = planTownOrder(command.orderKey, command.orderDate, now, state.town.residents, fulfilled, farm);
+        const offer = planTownOrder(command.orderKey, command.orderDate, now, state.town, fulfilled, state.inventory, industry.stock);
         if (typeof offer === 'string') return { ok: false, code: offer, state };
         coinDelta = offer.reward;
         reason = 'town_order';
-        const { rows: [fulfilledFarm] } = await client.query<FarmRow>(
-          `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
-             wheat = wheat - $3, flour = flour - $4, milk = milk - $5, bread = bread - $6
-             WHERE player_uid = $1 RETURNING *`,
-          [playerUid, offer.reward, offer.item === 'wheat' ? offer.quantity : 0,
-            offer.item === 'flour' ? offer.quantity : 0, offer.item === 'milk' ? offer.quantity : 0, offer.item === 'bread' ? offer.quantity : 0],
-        );
-        updated = fulfilledFarm;
+        if (offer.source === 'factory') {
+          await consumeFactoryStock(client, playerUid, offer.item, offer.quantity);
+          const { rows: [row] } = await client.query<{ industry: Industry }>(
+            `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid]);
+          updatedIndustry = row.industry;
+          updated = await this.adjustWallet(client, playerUid, coinDelta);
+        } else {
+          const { rows: [fulfilledFarm] } = await client.query<FarmRow>(
+            `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
+               wheat = wheat - $3, flour = flour - $4, milk = milk - $5, bread = bread - $6
+               WHERE player_uid = $1 RETURNING *`,
+            [playerUid, offer.reward, offer.item === 'wheat' ? offer.quantity : 0,
+              offer.item === 'flour' ? offer.quantity : 0, offer.item === 'milk' ? offer.quantity : 0,
+              offer.item === 'bread' ? offer.quantity : 0],
+          );
+          updated = fulfilledFarm;
+        }
         updatedFulfilled = [...fulfilled, command.orderKey];
         break;
       }
