@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000041 before using the current farming API.
+Apply migrations through 000043 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -409,3 +409,19 @@ Offspring inherit yield, growth, resistance and temperament scores in
 the range 0–4 with bounded server-side variation. Yield affects manual
 and automatic collection. Growth affects maturity duration, resistance
 reduces health loss and temperament improves breeding condition.
+
+### Phase 12 factory production
+
+Apply migrations 000042 and 000043 to enable factory production. The
+expansion unlocks industrial facilities, with cold storage, water and
+power, or packaging prerequisites where applicable. The meat packing plant
+also requires the livestock processor. Factory inputs can come from farm
+inventory or earlier production batches. Feed mill output can supply the
+existing hatchery automation.
+
+Queues run sequentially using server time. Tier two raises the queue
+limit from two to three and reduces new batch duration by 20%. While
+wear is below three, tier-two batches yield one additional primary
+output unit. At six wear, service is required before queuing more work.
+Existing batch deadlines and outputs survive upgrades and maintenance.
+An optional warehouse expansion increases storage from 40 to 80 units.

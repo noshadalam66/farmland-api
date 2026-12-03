@@ -1,0 +1,198 @@
+import type { PoolClient } from 'pg';
+
+export const industryActions = ['build_factory', 'queue_factory_batch', 'collect_factory_batch', 'sell_factory_product', 'build_factory_service', 'upgrade_factory', 'service_factory'] as const;
+export type IndustryAction = typeof industryActions[number];
+
+const services = {
+  cold_storage: { name: 'Cold storage', price: 16 },
+  utilities: { name: 'Water and power', price: 14 },
+  packaging: { name: 'Packaging workshop', price: 12 },
+  warehouse_upgrade: { name: 'Warehouse expansion', price: 20 },
+} as const;
+type ServiceCode = keyof typeof services;
+
+const factories = {
+  rice_mill: { name: 'Rice mill', price: 18, requires: [] },
+  dairy: { name: 'Dairy plant', price: 26, requires: ['cold_storage'] },
+  textile_mill: { name: 'Textile mill', price: 24, requires: [] },
+  sugar_refinery: { name: 'Sugar refinery', price: 22, requires: ['utilities'] },
+  oil_press: { name: 'Oil press', price: 18, requires: [] },
+  cannery: { name: 'Canning plant', price: 22, requires: ['packaging'] },
+  grain_line: { name: 'Grain processing line', price: 20, requires: [] },
+  feed_mill: { name: 'Feed mill', price: 17, requires: [] },
+  commercial_bakery: { name: 'Commercial bakery', price: 24, requires: [] },
+  leather_workshop: { name: 'Leather workshop', price: 24, requires: [] },
+  meat_packing: { name: 'Meat packing plant', price: 24, requires: ['cold_storage', 'packaging'] },
+} satisfies Record<string, { name: string; price: number; requires: ServiceCode[] }>;
+
+type FactoryCode = keyof typeof factories;
+const rawInputs = ['rice', 'milk', 'cotton', 'sugarcane', 'soybean', 'vegetables', 'wheat', 'corn', 'barley', 'flour', 'eggs', 'hides', 'meat'] as const;
+type RawInput = typeof rawInputs[number];
+const rawInputCodes = new Set<string>(rawInputs);
+type Input = RawInput | 'fabric' | 'sugar' | 'leather' | 'milled_flour';
+
+type Recipe = {
+  factory: FactoryCode;
+  name: string;
+  inputs: Partial<Record<Input, number>>;
+  outputs: Record<string, number>;
+  seconds: number;
+  operatingCost: number;
+};
+
+const recipes = {
+  package_rice: { factory: 'rice_mill', name: 'Package rice', inputs: { rice: 2 }, outputs: { packaged_rice: 2, husk: 1 }, seconds: 60, operatingCost: 1 },
+  make_cheese: { factory: 'dairy', name: 'Make cheese', inputs: { milk: 2 }, outputs: { cheese: 1 }, seconds: 90, operatingCost: 2 },
+  make_butter: { factory: 'dairy', name: 'Make butter', inputs: { milk: 2 }, outputs: { butter: 1 }, seconds: 70, operatingCost: 1 },
+  make_yogurt: { factory: 'dairy', name: 'Make yogurt', inputs: { milk: 2 }, outputs: { yogurt: 2 }, seconds: 50, operatingCost: 1 },
+  weave_fabric: { factory: 'textile_mill', name: 'Weave fabric', inputs: { cotton: 2 }, outputs: { fabric: 2 }, seconds: 80, operatingCost: 2 },
+  refine_sugar: { factory: 'sugar_refinery', name: 'Refine sugar', inputs: { sugarcane: 2 }, outputs: { sugar: 2 }, seconds: 70, operatingCost: 2 },
+  press_oil: { factory: 'oil_press', name: 'Press cooking oil', inputs: { soybean: 2 }, outputs: { cooking_oil: 1, meal: 1 }, seconds: 75, operatingCost: 1 },
+  mill_wheat: { factory: 'grain_line', name: 'Mill wheat', inputs: { wheat: 2 }, outputs: { milled_flour: 2, bran: 1 }, seconds: 60, operatingCost: 1 },
+  blend_feed: { factory: 'feed_mill', name: 'Blend feed', inputs: { corn: 1, barley: 1, soybean: 1 }, outputs: { animal_feed: 4 }, seconds: 70, operatingCost: 1 },
+  make_clothing: { factory: 'textile_mill', name: 'Sew clothing', inputs: { fabric: 2 }, outputs: { clothing: 1 }, seconds: 90, operatingCost: 2 },
+  bake_factory_bread: { factory: 'commercial_bakery', name: 'Bake bread', inputs: { milled_flour: 1, milk: 1, eggs: 1 }, outputs: { commercial_bread: 2 }, seconds: 65, operatingCost: 1 },
+  bake_cakes: { factory: 'commercial_bakery', name: 'Bake cakes', inputs: { flour: 1, milk: 1, eggs: 1, sugar: 1 }, outputs: { cake: 2 }, seconds: 80, operatingCost: 2 },
+  prepare_leather: { factory: 'leather_workshop', name: 'Prepare leather', inputs: { hides: 1 }, outputs: { leather: 2 }, seconds: 75, operatingCost: 2 },
+  craft_leather_goods: { factory: 'leather_workshop', name: 'Craft leather goods', inputs: { leather: 2 }, outputs: { leather_goods: 1 }, seconds: 90, operatingCost: 2 },
+  pack_meat: { factory: 'meat_packing', name: 'Pack meat', inputs: { meat: 2 }, outputs: { packaged_meat: 2 }, seconds: 70, operatingCost: 2 },
+  can_vegetables: { factory: 'cannery', name: 'Can vegetables', inputs: { vegetables: 2 }, outputs: { canned_food: 2 }, seconds: 60, operatingCost: 1 },
+} satisfies Record<string, Recipe>;
+
+const prices = { packaged_rice: 9, husk: 1, cheese: 15, butter: 13, yogurt: 7, fabric: 12, sugar: 13, cooking_oil: 20, meal: 2, canned_food: 5, milled_flour: 6, bran: 1, animal_feed: 6, clothing: 29, cake: 21,
+  leather: 7, leather_goods: 19, packaged_meat: 10, commercial_bread: 12 };
+export const industryCodes = [...Object.keys(factories), ...Object.keys(recipes), ...Object.keys(prices), ...Object.keys(services)];
+const queueLimit = 2;
+const stockLimit = 40;
+const maintenancePrice = 4;
+const upgradePrice = 12;
+const wearLimit = 6;
+type FactoryStatus = { tier: number; wear: number };
+
+function storageLimit(industry: Industry) {
+  return industry.services.includes('warehouse_upgrade') ? 80 : stockLimit;
+}
+
+export type Industry = {
+  owned: FactoryCode[];
+  services: ServiceCode[];
+  status: Partial<Record<FactoryCode, FactoryStatus>>;
+  batches: { factory: FactoryCode; recipe: string; readyAt: string; quality: string }[];
+  stock: Record<string, number>;
+};
+export const industryExpression = `jsonb_build_object(
+  'owned', COALESCE((SELECT jsonb_agg(factory_code ORDER BY factory_code) FROM farm_factories WHERE player_uid = player.uid), '[]'::jsonb),
+  'services', COALESCE((SELECT jsonb_agg(service_code ORDER BY service_code) FROM farm_factory_services WHERE player_uid = player.uid), '[]'::jsonb),
+  'status', COALESCE((SELECT jsonb_object_agg(factory_code, jsonb_build_object('tier', tier, 'wear', wear))
+    FROM farm_factories WHERE player_uid = player.uid), '{}'::jsonb),
+  'batches', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+    'factory', factory_code, 'recipe', recipe_code, 'quality', quality,
+    'readyAt', to_char(ready_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    ORDER BY batch_id) FROM farm_factory_batches WHERE player_uid = player.uid), '[]'::jsonb),
+  'stock', COALESCE((SELECT jsonb_object_agg(product_code, quantity) FROM farm_factory_stock
+    WHERE player_uid = player.uid AND quantity > 0), '{}'::jsonb))`;
+
+export function industryState(industry: Industry, unlocked: boolean, farm: Record<RawInput, number> & { meat_processor_owned: boolean }) {
+  return { ...industry, factories, recipes, prices, queueLimit, stockLimit: storageLimit(industry),
+    serviceOffers: services, maintenancePrice, upgradePrice, wearLimit, unlocked, meatProcessorOwned: farm.meat_processor_owned,
+    inputs: Object.fromEntries(rawInputs.map((input) => [input, farm[input]])) };
+}
+
+export type IndustryError = 'invalid_industry_code' | 'factory_requires_expansion' | 'factory_already_owned' |
+  'factory_not_owned' | 'factory_queue_full' | 'factory_batch_not_ready' | 'factory_storage_full' |
+  'factory_stock_empty' | 'factory_dependency_required' | 'factory_upgrade_max' | 'factory_needs_maintenance' | 'factory_maintenance_not_needed' | 'insufficient_coins' | 'insufficient_crop';
+type IndustryChange = { delta: number; reason?: 'factory_sale' | 'factory_build' | 'factory_operating_cost' | 'factory_service' | 'factory_upgrade' | 'factory_maintenance' };
+const owns = <T extends object>(value: T, key: string): key is Extract<keyof T, string> => Object.hasOwn(value, key);
+
+export async function applyIndustryAction(client: PoolClient, uid: string, action: IndustryAction,
+  code: string, industry: Industry, unlocked: boolean, farm: Record<RawInput | 'coins', number> & { meat_processor_owned: boolean }, now: Date): Promise<IndustryChange | IndustryError> {
+  switch (action) {
+    case 'build_factory_service': {
+      if (!owns(services, code)) return 'invalid_industry_code';
+      if (!unlocked) return 'factory_requires_expansion';
+      if (industry.services.includes(code)) return 'factory_already_owned';
+      const { price } = services[code];
+      if (farm.coins < price) return 'insufficient_coins';
+      await client.query('INSERT INTO farm_factory_services (player_uid, service_code) VALUES ($1, $2)', [uid, code]);
+      return { delta: -price, reason: 'factory_service' };
+    }
+    case 'service_factory':
+    case 'upgrade_factory': {
+      if (!owns(factories, code)) return 'invalid_industry_code';
+      const status = industry.status[code];
+      if (!status) return 'factory_not_owned';
+      const upgrade = action === 'upgrade_factory';
+      if (upgrade && status.tier >= 2) return 'factory_upgrade_max';
+      if (!upgrade && status.wear <= 0) return 'factory_maintenance_not_needed';
+      const price = upgrade ? upgradePrice : maintenancePrice;
+      if (farm.coins < price) return 'insufficient_coins';
+      await client.query('UPDATE farm_factories SET tier = tier + $3, wear = $4 WHERE player_uid = $1 AND factory_code = $2',
+        [uid, code, upgrade ? 1 : 0, upgrade ? status.wear : 0]);
+      return { delta: -price, reason: upgrade ? 'factory_upgrade' : 'factory_maintenance' };
+    }
+    case 'build_factory': {
+      if (!owns(factories, code)) return 'invalid_industry_code';
+      if (!unlocked) return 'factory_requires_expansion';
+      if (industry.owned.includes(code)) return 'factory_already_owned';
+      const { price, requires } = factories[code];
+      if ((code === 'meat_packing' && !farm.meat_processor_owned) || requires.some((service) => !industry.services.includes(service))) return 'factory_dependency_required';
+      if (farm.coins < price) return 'insufficient_coins';
+      await client.query('INSERT INTO farm_factories (player_uid, factory_code) VALUES ($1, $2)', [uid, code]);
+      return { delta: -price, reason: 'factory_build' };
+    }
+    case 'queue_factory_batch': {
+      if (!owns(recipes, code)) return 'invalid_industry_code';
+      const recipe: Recipe = recipes[code];
+      const status = industry.status[recipe.factory];
+      if (!status) return 'factory_not_owned';
+      if (status.wear >= wearLimit) return 'factory_needs_maintenance';
+      const queue = industry.batches.filter((batch) => batch.factory === recipe.factory);
+      if (queue.length >= queueLimit + status.tier - 1) return 'factory_queue_full';
+      const inputs = Object.entries(recipe.inputs) as [Input, number][];
+      const raw = inputs.filter((entry): entry is [RawInput, number] => rawInputCodes.has(entry[0]));
+      const manufactured = inputs.filter(([input]) => !rawInputCodes.has(input));
+      if (raw.some(([input, count]) => farm[input] < count) ||
+          manufactured.some(([input, count]) => (industry.stock[input] ?? 0) < count)) return 'insufficient_crop';
+      if (farm.coins < recipe.operatingCost) return 'insufficient_coins';
+      const startsAt = Math.max(now.getTime(), ...queue.map((batch) => Date.parse(batch.readyAt)));
+      if (raw.length > 0) await client.query(`UPDATE starter_farms SET ${raw.map(([input], index) => `${input} = ${input} - $${index + 2}`).join(', ')}
+        WHERE player_uid = $1`, [uid, ...raw.map(([, count]) => count)]);
+      for (const [input, count] of manufactured) {
+        await client.query('UPDATE farm_factory_stock SET quantity = quantity - $3 WHERE player_uid = $1 AND product_code = $2',
+          [uid, input, count]);
+      }
+      await client.query('UPDATE farm_factories SET wear = wear + 1 WHERE player_uid = $1 AND factory_code = $2',
+        [uid, recipe.factory]);
+      const duration = recipe.seconds * (status.tier === 2 ? 800 : 1000);
+      const premium = status.tier === 2 && status.wear < 3;
+      const outputs = { ...recipe.outputs };
+      const [primaryOutput] = Object.keys(outputs);
+      if (premium) outputs[primaryOutput] += 1;
+      await client.query(`INSERT INTO farm_factory_batches (player_uid, factory_code, recipe_code, ready_at, outputs, quality)
+        VALUES ($1, $2, $3, $4, $5, $6)`, [uid, recipe.factory, code, new Date(startsAt + duration), outputs, premium ? 'premium' : 'standard']);
+      return { delta: -recipe.operatingCost, reason: 'factory_operating_cost' };
+    }
+    case 'collect_factory_batch': {
+      if (!owns(factories, code)) return 'invalid_industry_code';
+      if (!industry.owned.includes(code)) return 'factory_not_owned';
+      const { rows: [batch] } = await client.query<{ batch_id: string; ready_at: Date; outputs: Record<string, number> }>(
+        `SELECT batch_id, ready_at, outputs FROM farm_factory_batches WHERE player_uid = $1 AND factory_code = $2
+         ORDER BY batch_id LIMIT 1`, [uid, code]);
+      if (!batch || batch.ready_at > now) return 'factory_batch_not_ready';
+      const total = (items: Record<string, number>) => Object.values(items).reduce((sum, amount) => sum + amount, 0);
+      if (total(industry.stock) + total(batch.outputs) > storageLimit(industry)) return 'factory_storage_full';
+      await client.query(`INSERT INTO farm_factory_stock (player_uid, product_code, quantity)
+        SELECT $1, key, value::integer FROM jsonb_each_text($2::jsonb)
+        ON CONFLICT (player_uid, product_code) DO UPDATE SET quantity = farm_factory_stock.quantity + EXCLUDED.quantity`,
+      [uid, batch.outputs]);
+      await client.query('DELETE FROM farm_factory_batches WHERE batch_id = $1', [batch.batch_id]);
+      return { delta: 0 };
+    }
+    case 'sell_factory_product': {
+      if (!owns(prices, code)) return 'invalid_industry_code';
+      if (!industry.stock[code]) return 'factory_stock_empty';
+      await client.query('UPDATE farm_factory_stock SET quantity = quantity - 1 WHERE player_uid = $1 AND product_code = $2', [uid, code]);
+      return { delta: prices[code], reason: 'factory_sale' };
+    }
+  }
+}
