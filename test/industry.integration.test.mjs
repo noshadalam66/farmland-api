@@ -20,7 +20,7 @@ test('factory queues, warehouse limits and sales persist across sessions without
       await pool.end();
     }
   });
-  await pool.query('INSERT INTO starter_farms (player_uid, coins, rice) VALUES ($1, 100, 8)', [uid]);
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, rice) VALUES ($1, 250, 8)', [uid]);
   const command = (action, revision, industryCode) => ({ commandId: randomUUID(), expectedRevision: revision, action, industryCode });
   const send = (body, session = 'android') => app.inject({
     method: body ? 'POST' : 'GET', url: body ? '/v1/farm/commands' : '/v1/farm',
@@ -69,4 +69,55 @@ test('factory queues, warehouse limits and sales persist across sessions without
   assert.equal(sold.wallet.coins, collected.wallet.coins + sold.industry.prices.packaged_rice);
   assert.equal(sold.industry.stock.packaged_rice, 1);
   assert.deepEqual((await send(null, 'web')).json().industry, sold.industry);
+
+  const missingStorage = await send(command('build_factory', sold.revision, 'dairy'));
+  assert.equal(missingStorage.json().code, 'factory_dependency_required');
+  const service = await apply('build_factory_service', sold.revision, 'cold_storage');
+  const dairy = await apply('build_factory', service.revision, 'dairy');
+  assert.equal(dairy.industry.status.dairy.tier, 1);
+  const expandedWarehouse = await apply('build_factory_service', dairy.revision, 'warehouse_upgrade');
+  assert.equal(expandedWarehouse.industry.stockLimit, 80);
+  const upgrade = command('upgrade_factory', expandedWarehouse.revision, 'rice_mill');
+  const upgradedResponse = await send(upgrade);
+  assert.equal(upgradedResponse.statusCode, 200, upgradedResponse.body);
+  const upgraded = upgradedResponse.json();
+  assert.equal(upgraded.industry.status.rice_mill.tier, 2);
+  assert.deepEqual((await send(upgrade, 'web')).json(), upgraded);
+  assert.equal(upgraded.wallet.coins, expandedWarehouse.wallet.coins - upgraded.industry.upgradePrice);
+  const fast = await apply('queue_factory_batch', upgraded.revision, 'package_rice');
+  const fastTimer = fast.industry.batches.at(-1);
+  assert.equal(fastTimer.quality, 'premium');
+  assert.equal(Date.parse(fastTimer.readyAt) - Date.parse(fast.serverTime), 48_000);
+  await pool.query("UPDATE farm_factories SET wear = 6 WHERE player_uid = $1 AND factory_code = 'rice_mill'", [uid]);
+  assert.equal((await send(command('queue_factory_batch', fast.revision, 'package_rice'))).json().code, 'factory_needs_maintenance');
+  const serviced = await apply('service_factory', fast.revision, 'rice_mill');
+  assert.equal(serviced.industry.status.rice_mill.wear, 0);
+  assert.equal(serviced.industry.batches.at(-1).readyAt, fastTimer.readyAt);
+  assert.equal(serviced.wallet.coins, fast.wallet.coins - serviced.industry.maintenancePrice);
+  const third = await apply('queue_factory_batch', serviced.revision, 'package_rice');
+  assert.equal(third.industry.batches.filter((batch) => batch.factory === 'rice_mill').length, 3);
+  const { rows: riceBatches } = await pool.query(`SELECT outputs FROM farm_factory_batches
+    WHERE player_uid = $1 AND factory_code = 'rice_mill' ORDER BY batch_id`, [uid]);
+  assert.deepEqual(riceBatches.map((batch) => batch.outputs.packaged_rice), [2, 3, 3]);
+
+  await pool.query('UPDATE starter_farms SET cotton = 2, corn = 1, barley = 1, soybean = 1 WHERE player_uid = $1', [uid]);
+  const textile = await apply('build_factory', third.revision, 'textile_mill');
+  assert.equal((await send(command('queue_factory_batch', textile.revision, 'make_clothing'))).json().code, 'insufficient_crop');
+  const fabric = await apply('queue_factory_batch', textile.revision, 'weave_fabric');
+  await pool.query("UPDATE farm_factory_batches SET ready_at = now() - interval '1 second' WHERE player_uid = $1 AND factory_code = 'textile_mill'", [uid]);
+  const woven = await apply('collect_factory_batch', fabric.revision, 'textile_mill');
+  const tailoring = await apply('queue_factory_batch', woven.revision, 'make_clothing');
+  assert.equal(tailoring.industry.stock.fabric, undefined);
+  await pool.query("UPDATE farm_factory_batches SET ready_at = now() - interval '1 second' WHERE player_uid = $1 AND factory_code = 'textile_mill'", [uid]);
+  const clothing = await apply('collect_factory_batch', tailoring.revision, 'textile_mill');
+  assert.equal(clothing.industry.stock.clothing, 1);
+
+  const hatchery = await apply('build_hatchery', clothing.revision);
+  const mill = await apply('build_factory', hatchery.revision, 'feed_mill');
+  const blend = await apply('queue_factory_batch', mill.revision, 'blend_feed');
+  await pool.query("UPDATE farm_factory_batches SET ready_at = now() - interval '1 second' WHERE player_uid = $1 AND factory_code = 'feed_mill'", [uid]);
+  const manufactured = await apply('collect_factory_batch', blend.revision, 'feed_mill');
+  const rations = await apply('queue_poultry_feed', manufactured.revision);
+  assert.equal(rations.livestock.hatchery.feed, 2);
+  assert.equal(rations.industry.stock.animal_feed, 2);
 });

@@ -58,6 +58,7 @@ type FarmRow = PlotRow & Record<Crop, number> & {
   bread: number;
   wool: number;
   meat: number;
+  hides: number;
   meat_processor_owned: boolean;
   hatchery_owned: boolean;
   poultry_feed: number;
@@ -274,7 +275,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
   const town = townState(buildings, now);
   return {
     revision: farm.revision,
-    ...(industry ? { industry: industryState(industry, Boolean(expansion)) } : {}),
+    ...(industry ? { industry: industryState(industry, Boolean(expansion), farm) } : {}),
     inventory: {
       wheat: farm.wheat, corn: farm.corn, rice: farm.rice, milk: farm.milk, eggs: farm.eggs, flour: farm.flour, bread: farm.bread,
       ...(farm.wool > 0 ? { wool: farm.wool } : {}),
@@ -314,7 +315,7 @@ export class FarmStore {
       `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns},
               COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
-              COALESCE(farm.flour, 0) AS flour, COALESCE(farm.bread, 0) AS bread, COALESCE(farm.wool, 0) AS wool, COALESCE(farm.meat, 0) AS meat,
+              COALESCE(farm.flour, 0) AS flour, COALESCE(farm.bread, 0) AS bread, COALESCE(farm.wool, 0) AS wool, COALESCE(farm.meat, 0) AS meat, COALESCE(farm.hides, 0) AS hides,
               COALESCE(farm.meat_processor_owned, false) AS meat_processor_owned,
               COALESCE(farm.hatchery_owned, false) AS hatchery_owned, COALESCE(farm.poultry_feed, 0) AS poultry_feed,
               COALESCE(farm.tractor_owned, false) AS tractor_owned, COALESCE(farm.bakery_storage_upgraded, false) AS bakery_storage_upgraded, COALESCE(farm.coins, 0) AS coins, farm.planted_at, farm.ready_at, farm.planted_crop, farm.queued_crop, farm.watered, farm.fertilized, farm.rotated, farm.irrigated, farm.last_crop, farm.seed_batch_id, farm.queued_seed_batch_id, farm.reserved_seed_coins, farm.farmhand_used, farm.soil_nutrients, farm.pests_treated,
@@ -516,6 +517,9 @@ export class FarmStore {
     let updatedBuildings = buildings;
     let updatedFulfilled = fulfilled;
     switch (command.action) {
+      case 'build_factory_service':
+      case 'upgrade_factory':
+      case 'service_factory':
       case 'build_factory':
       case 'queue_factory_batch':
       case 'collect_factory_batch':
@@ -599,8 +603,8 @@ export class FarmStore {
         updatedAnimals = animals.filter((entry) => entry.animalId !== animal.animalId);
         updatedProcessed = [{ ...animal, processedAt: now.toISOString() }, ...processed].slice(0, 16);
         const { rows: [converted] } = await client.query<FarmRow>(
-          'UPDATE starter_farms SET meat = meat + $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
-          [playerUid, meatYield[animal.species]],
+          'UPDATE starter_farms SET meat = meat + $2, hides = hides + $3, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
+          [playerUid, meatYield[animal.species], incubatesEggs(animal.species) ? 0 : 1],
         );
         updated = converted;
         break;
@@ -621,11 +625,22 @@ export class FarmStore {
       case 'queue_poultry_feed': {
         if (!farm.hatchery_owned) return { ok: false, code: 'hatchery_required', state };
         if (farm.poultry_feed > poultryFeedLimit - 2) return { ok: false, code: 'poultry_feed_full', state };
-        if (farm.corn < 1 || farm.barley < 1 || farm.soybean < 1) return { ok: false, code: 'insufficient_crop', state };
+        const manufactured = industry.stock.animal_feed ?? 0;
+        const fromMill = manufactured >= 2;
+        if (!fromMill && (farm.corn < 1 || farm.barley < 1 || farm.soybean < 1))
+          return { ok: false, code: 'insufficient_crop', state };
+        if (fromMill) {
+          await client.query(`UPDATE farm_factory_stock SET quantity = quantity - 2
+            WHERE player_uid = $1 AND product_code = 'animal_feed'`, [playerUid]);
+          const stock = { ...industry.stock };
+          if (manufactured === 2) delete stock.animal_feed;
+          else stock.animal_feed = manufactured - 2;
+          updatedIndustry = { ...industry, stock };
+        }
         const { rows: [mixed] } = await client.query<FarmRow>(
-          `UPDATE starter_farms SET corn = corn - 1, barley = barley - 1, soybean = soybean - 1,
+          `UPDATE starter_farms SET corn = corn - $2, barley = barley - $2, soybean = soybean - $2,
              poultry_feed = poultry_feed + 2, revision = revision + 1 WHERE player_uid = $1 RETURNING *`,
-          [playerUid],
+          [playerUid, fromMill ? 0 : 1],
         );
         updated = mixed;
         break;
