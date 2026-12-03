@@ -341,7 +341,7 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.ok(chick.productionTrait >= 2 && chick.productionTrait <= 4);
   assert.equal(chick.motherId, chickenId);
   assert.equal(chick.fatherId, father.animalId);
-  assert.equal(Date.parse(chick.matureAt) - Date.parse(birth.serverTime), 120_000);
+  assert.equal(Date.parse(chick.matureAt) - Date.parse(birth.serverTime), 120_000 - (chick.traits?.growth ?? 0) * 6_000);
   assert.deepEqual((await load('ios')).json().livestock, birth.livestock);
   const feedChick = { ...feed, commandId: randomUUID(), expectedRevision: birth.revision, animalId: chick.animalId };
   assert.equal((await submit('web', feedChick)).json().code, 'animal_not_mature');
@@ -729,7 +729,7 @@ test('expanded livestock and wool work across farm revisions', async (t) => {
       await pool.end();
     }
   });
-  await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 120, 5)', [uid]);
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 150, 5)', [uid]);
 
   const command = (action, expectedRevision, fields = {}) => ({ action, expectedRevision, commandId: randomUUID(), ...fields });
   async function apply(action, revision, fields) {
@@ -806,7 +806,14 @@ test('expanded livestock and wool work across farm revisions', async (t) => {
 
   const pair = await apply('buy_animal', automatic.revision, { species: 'duck' });
   const mate = pair.livestock.animals.find((animal) => animal.species === 'duck' && animal.animalId !== duck.animalId);
-  const incubating = await apply('start_breeding', pair.revision, { animalId: duck.animalId, partnerId: mate.animalId });
+  const lockedProcessor = await store.execute(uid, command('process_animal', pair.revision, { animalId: duck.animalId }));
+  assert.equal(lockedProcessor.code, 'processor_required');
+  const processor = await apply('build_meat_processor', pair.revision);
+  await pool.query('UPDATE farm_animals SET yield_trait = 4, growth_trait = 4, resistance_trait = 4, temperament_trait = 4 WHERE animal_id = ANY($1)',
+    [[duck.animalId, mate.animalId]]);
+  const incubating = await apply('start_breeding', processor.revision, { animalId: duck.animalId, partnerId: mate.animalId });
+  const busyParent = await store.execute(uid, command('process_animal', incubating.revision, { animalId: duck.animalId }));
+  assert.equal(busyParent.code, 'animal_processing_busy');
   assert.equal(incubating.inventory.eggs, 1);
   assert.equal(Date.parse(incubating.livestock.breeding.readyAt) - Date.parse(incubating.livestock.breeding.startedAt), 120_000);
   await pool.query("UPDATE farm_breeding SET ready_at = now() - interval '1 second' WHERE player_uid = $1", [uid]);
@@ -816,4 +823,23 @@ test('expanded livestock and wool work across farm revisions', async (t) => {
   assert.equal(duckling.bornAt, hatched.serverTime);
   assert.equal(duckling.purchasePrice, 0);
   assert.equal((await store.load(uid)).livestock.animals.find((animal) => animal.animalId === duckling.animalId).bornAt, duckling.bornAt);
+  for (const trait of Object.values(duckling.traits)) assert.ok(trait >= 3 && trait <= 4);
+  assert.equal(Date.parse(duckling.matureAt) - Date.parse(duckling.bornAt), 120_000 - duckling.traits.growth * 6_000);
+  const immature = await store.execute(uid, command('process_animal', hatched.revision, { animalId: duckling.animalId }));
+  assert.equal(immature.code, 'animal_not_mature');
+  const conversion = command('process_animal', hatched.revision, { animalId: duck.animalId });
+  const converted = await store.execute(uid, conversion);
+  assert.equal(converted.ok, true);
+  assert.equal(converted.state.inventory.meat, converted.state.livestock.processor.yields.duck);
+  assert.deepEqual(await store.execute(uid, conversion), converted);
+  const reopened = await store.load(uid);
+  assert.deepEqual(reopened.livestock.processedAnimals, converted.state.livestock.processedAnimals);
+  assert.equal(reopened.livestock.animals.some((animal) => animal.animalId === duck.animalId), false);
+  const { rows: [lineage] } = await pool.query(`SELECT EXISTS (
+    SELECT 1 FROM farm_animal_ancestors WHERE player_uid = $1 AND animal_id = $2 AND ancestor_id = $3) AS linked`,
+    [uid, duckling.animalId, duck.animalId]);
+  assert.equal(lineage.linked, true);
+  const meatSale = await apply('sell_meat', reopened.revision);
+  assert.equal(meatSale.inventory.meat ?? 0, 0);
+  assert.equal(meatSale.wallet.coins - reopened.wallet.coins, reopened.livestock.productPrices.meat);
 });
