@@ -16,6 +16,7 @@ export function farmReturnSummary(farm: FarmState) {
     offspring: ready(farm.livestock.breeding?.readyAt),
     flour: ready(farm.mill.readyAt),
     breadBatches,
+    factoryBatches: farm.industry?.batches.filter((batch) => ready(batch.readyAt)).length ?? 0,
     breadStorageFull: breadBatches > 0 && farm.inventory.bread >= farm.bakery.breadCapacity,
   };
 }

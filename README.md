@@ -409,3 +409,12 @@ Offspring inherit yield, growth, resistance and temperament scores in
 the range 0–4 with bounded server-side variation. Yield affects manual
 and automatic collection. Growth affects maturity duration, resistance
 reduces health loss and temperament improves breeding condition.
+
+### Phase 12 factory production
+
+Apply migration 000042 to enable recipe-driven factories. The expansion
+unlocks rice milling, dairy, textiles, sugar refining, oil pressing and
+canning. Starting a batch pays its stock inputs and operating fee once.
+Each factory holds two sequential batches, and finished goods share a
+40-unit warehouse. Collecting from a full warehouse leaves the batch
+available. Active and queued batches advance from the database clock.
