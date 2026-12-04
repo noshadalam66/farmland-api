@@ -80,3 +80,43 @@ test('harvest ranking uses committed actions and reveals only opted-in aliases',
   await preference(leader, true);
   assert.equal((await read(leader)).json().yourRank.name, data.yourRank.name);
 });
+
+test('empire boards rank current server assets without exposing opted-out farms', async (t) => {
+  const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const players = [randomUUID(), randomUUID(), randomUUID()];
+  const [first, second, hidden] = players;
+  const board = new LeaderboardStore(pool);
+  const app = createApp({ store: new FarmStore(pool), leaderboard: board, verifyToken: async (uid) => ({ uid }) });
+  t.after(async () => {
+    try {
+      await app.close();
+      await pool.query('DELETE FROM farm_leaderboard_preferences WHERE player_uid = ANY($1)', [players]);
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = ANY($1)', [players]);
+    } finally {
+      await pool.end();
+    }
+  });
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 10, 10), ($2, 30, 0), ($3, 3000, 0)', players);
+  await board.setEnabled(first, true);
+  await board.setEnabled(second, true);
+  const read = (category, uid = first) => app.inject({
+    url: `/v1/leaderboard/empires/${category}`, headers: { authorization: `Bearer ${uid}` },
+  });
+  const response = await read('wealth');
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json().entries.map(({ score, isYou }) => ({ score, isYou })), [
+    { score: 40, isYou: true }, { score: 30, isYou: false },
+  ]);
+  assert.equal(response.json().yourRank.rank, 1);
+  assert.ok(response.json().entries.every((entry) => /^Farm [0-9a-f]{12}$/.test(entry.name)));
+  assert.ok(players.every((uid) => !response.body.includes(uid)));
+  assert.equal((await read('wealth', hidden)).json().yourRank, null);
+  assert.equal((await read('not-a-category')).statusCode, 400);
+  for (const category of ['empire', 'farming', 'livestock', 'industry', 'city', 'sustainability']) {
+    const result = await read(category);
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(result.json().category, category);
+  }
+  await board.setEnabled(first, false);
+  assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [30]);
+});

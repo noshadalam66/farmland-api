@@ -481,3 +481,10 @@ preexisting farms' access. Quarterly goals use UTC calendar quarters. Each
 completed season earns one 24-coin reward. Prestige is cosmetic and can be
 claimed once per 100 XP beyond the level-ten threshold without resetting XP,
 inventory or unlocks. Claims use the farm command receipt and revision.
+
+### Phase 16 leaderboards
+
+Migration 000050 adds live empire ranks for overall score, wealth, farming,
+livestock, industry, city and sustainability. Scores use committed server
+state, and the existing leaderboard visibility applies to every category.
+The harvest-count route remains available.
