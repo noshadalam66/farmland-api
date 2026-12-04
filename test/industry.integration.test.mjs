@@ -164,3 +164,39 @@ test('dairy expiration starts at batch readiness and oldest fresh lots sell firs
   assert.equal(state.industry.stock.yogurt, 2);
   assert.ok(Date.parse(state.industry.freshness.yogurt) > first.ready_at.getTime() + 86_400_000);
 });
+
+test('cancelling a waiting batch restores reserved grades and the fee once', async (t) => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const uid = randomUUID();
+  const store = new FarmStore(pool);
+  t.after(async () => {
+    try { await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]); }
+    finally { await pool.end(); }
+  });
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, rice) VALUES ($1, 100, 4)', [uid]);
+  await pool.query("INSERT INTO farm_crop_lots (player_uid, crop, quantity, quality) VALUES ($1, 'rice', 2, 'high')", [uid]);
+  const command = (action, expectedRevision, industryCode) =>
+    ({ action, expectedRevision, commandId: randomUUID(), industryCode });
+  async function apply(action, revision, code) {
+    const result = await store.execute(uid, command(action, revision, code));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return result.state;
+  }
+  const expansion = await apply('buy_parcel', 0);
+  const built = await apply('build_factory', expansion.revision, 'rice_mill');
+  const active = await apply('queue_factory_batch', built.revision, 'package_rice');
+  const cannotCancel = await store.execute(uid, command('cancel_factory_batch', active.revision, 'rice_mill'));
+  assert.equal(cannotCancel.code, 'factory_batch_not_cancellable');
+  const waiting = await apply('queue_factory_batch', active.revision, 'package_rice');
+  assert.equal(waiting.inventory.rice, 0);
+  const cancel = command('cancel_factory_batch', waiting.revision, 'rice_mill');
+  const [refunded, replay] = await Promise.all([store.execute(uid, cancel), store.execute(uid, cancel)]);
+  assert.equal(refunded.ok, true, JSON.stringify(refunded));
+  assert.deepEqual(refunded, replay);
+  assert.equal(refunded.state.wallet.coins, active.wallet.coins);
+  assert.equal(refunded.state.finance.refunds, 1);
+  assert.equal(refunded.state.inventory.rice, 2);
+  assert.equal(refunded.state.market.nextSalePrices.rice, active.market.nextSalePrices.rice);
+  assert.deepEqual(refunded.state.industry.batches, active.industry.batches);
+  assert.equal(refunded.state.industry.status.rice_mill.wear, active.industry.status.rice_mill.wear);
+});

@@ -564,6 +564,7 @@ export class FarmStore {
       case 'service_factory':
       case 'build_factory':
       case 'queue_factory_batch':
+      case 'cancel_factory_batch':
       case 'collect_factory_batch':
       case 'sell_factory_product': {
         const result = await applyIndustryAction(client, playerUid, command.action, command.industryCode,

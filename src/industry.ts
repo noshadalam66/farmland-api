@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 
-export const industryActions = ['build_factory', 'queue_factory_batch', 'collect_factory_batch', 'sell_factory_product', 'build_factory_service', 'upgrade_factory', 'service_factory'] as const;
+export const industryActions = ['build_factory', 'queue_factory_batch', 'collect_factory_batch', 'sell_factory_product', 'build_factory_service', 'upgrade_factory', 'service_factory', 'cancel_factory_batch'] as const;
 export type IndustryAction = typeof industryActions[number];
 
 const services = {
@@ -78,7 +78,7 @@ export type Industry = {
   owned: FactoryCode[];
   services: ServiceCode[];
   status: Partial<Record<FactoryCode, FactoryStatus>>;
-  batches: { factory: FactoryCode; recipe: string; readyAt: string; quality: string }[];
+  batches: { factory: FactoryCode; recipe: string; readyAt: string; quality: string; startsAt?: string | null }[];
   stock: Record<string, number>;
   freshness: Record<string, string>;
 };
@@ -89,7 +89,7 @@ export const industryExpression = `jsonb_build_object(
     FROM farm_factories WHERE player_uid = player.uid), '{}'::jsonb),
   'batches', COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'factory', factory_code, 'recipe', recipe_code, 'quality', quality,
-    'readyAt', to_char(ready_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    'startsAt', starts_at, 'readyAt', to_char(ready_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ORDER BY batch_id) FROM farm_factory_batches WHERE player_uid = player.uid), '[]'::jsonb),
   'stock', COALESCE((
     SELECT jsonb_object_agg(product_code, available)
@@ -132,10 +132,28 @@ export function industryState(industry: Industry, unlocked: boolean, farm: Recor
 }
 
 export type IndustryError = 'invalid_industry_code' | 'factory_requires_expansion' | 'factory_already_owned' |
-  'factory_not_owned' | 'factory_queue_full' | 'factory_batch_not_ready' | 'factory_storage_full' |
+  'factory_not_owned' | 'factory_queue_full' | 'factory_batch_not_ready' | 'factory_batch_not_cancellable' | 'factory_storage_full' |
   'factory_stock_empty' | 'factory_dependency_required' | 'factory_upgrade_max' | 'factory_needs_maintenance' | 'factory_maintenance_not_needed' | 'insufficient_coins' | 'insufficient_crop';
-type IndustryChange = { delta: number; reason?: 'factory_sale' | 'factory_build' | 'factory_operating_cost' | 'factory_service' | 'factory_upgrade' | 'factory_maintenance' };
+type IndustryChange = { delta: number; reason?: 'factory_sale' | 'factory_build' | 'factory_operating_cost' | 'factory_service' | 'factory_upgrade' | 'factory_maintenance' | 'factory_refund' };
 const owns = <T extends object>(value: T, key: string): key is Extract<keyof T, string> => Object.hasOwn(value, key);
+
+type ReservedLot = { lot_id: string; crop: string; quantity: number; quality: string };
+type Reservation = { raw: [RawInput, number][]; manufactured: [Input, number][]; lots: ReservedLot[]; cost: number };
+
+async function readReservedLots(client: PoolClient, uid: string, crop: RawInput, stock: number, amount: number) {
+  const { rows } = await client.query<ReservedLot>(
+    `WITH grade_lots AS (
+      SELECT lot_id, crop, quality, quantity, sum(quantity) OVER () AS graded,
+        sum(quantity) OVER (ORDER BY lot_id) - quantity AS preceding
+      FROM farm_crop_lots WHERE player_uid = $1 AND crop = $2
+    )
+    SELECT lot_id, crop, quality,
+      LEAST(quantity, $4::int - GREATEST(0, $3::int - graded) - preceding)::int AS quantity
+    FROM grade_lots WHERE $4::int > GREATEST(0, $3::int - graded) + preceding`,
+    [uid, crop, stock, amount],
+  );
+  return rows;
+}
 
 export async function applyIndustryAction(client: PoolClient, uid: string, action: IndustryAction,
   code: string, industry: Industry, unlocked: boolean, farm: Record<RawInput | 'coins', number> & { meat_processor_owned: boolean }, now: Date): Promise<IndustryChange | IndustryError> {
@@ -188,6 +206,11 @@ export async function applyIndustryAction(client: PoolClient, uid: string, actio
           manufactured.some(([input, count]) => (industry.stock[input] ?? 0) < count)) return 'insufficient_crop';
       if (farm.coins < recipe.operatingCost) return 'insufficient_coins';
       const startsAt = Math.max(now.getTime(), ...queue.map((batch) => Date.parse(batch.readyAt)));
+      const lots: ReservedLot[] = [];
+      if (startsAt > now.getTime()) {
+        for (const [input, count] of raw) lots.push(...await readReservedLots(client, uid, input, farm[input], count));
+      }
+      const reservation: Reservation = { raw, manufactured, lots, cost: recipe.operatingCost };
       if (raw.length > 0) await client.query(`UPDATE starter_farms SET ${raw.map(([input], index) => `${input} = ${input} - $${index + 2}`).join(', ')}
         WHERE player_uid = $1`, [uid, ...raw.map(([, count]) => count)]);
       for (const [input, count] of manufactured) {
@@ -200,9 +223,40 @@ export async function applyIndustryAction(client: PoolClient, uid: string, actio
       const outputs = { ...recipe.outputs };
       const [primaryOutput] = Object.keys(outputs);
       if (premium) outputs[primaryOutput] += 1;
-      await client.query(`INSERT INTO farm_factory_batches (player_uid, factory_code, recipe_code, ready_at, outputs, quality)
-        VALUES ($1, $2, $3, $4, $5, $6)`, [uid, recipe.factory, code, new Date(startsAt + duration), outputs, premium ? 'premium' : 'standard']);
+      await client.query(`INSERT INTO farm_factory_batches (player_uid, factory_code, recipe_code, ready_at, outputs, quality, starts_at, reservation)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [uid, recipe.factory, code, new Date(startsAt + duration), outputs, premium ? 'premium' : 'standard', new Date(startsAt), reservation]);
       return { delta: -recipe.operatingCost, reason: 'factory_operating_cost' };
+    }
+    case 'cancel_factory_batch': {
+      if (!owns(factories, code)) return 'invalid_industry_code';
+      if (!industry.owned.includes(code)) return 'factory_not_owned';
+      const { rows: [batch] } = await client.query<{ batch_id: string; starts_at: Date | null; reservation: Reservation | null }>(
+        `SELECT batch_id, starts_at, reservation FROM farm_factory_batches
+         WHERE player_uid = $1 AND factory_code = $2 ORDER BY batch_id DESC LIMIT 1`,
+        [uid, code]);
+      if (!batch?.reservation || !batch.starts_at || batch.starts_at <= now) return 'factory_batch_not_cancellable';
+      const { raw, manufactured, lots, cost } = batch.reservation;
+      const used = Object.values(industry.stock).reduce((sum, amount) => sum + amount, 0);
+      if (used + manufactured.reduce((sum, [, amount]) => sum + amount, 0) > storageLimit(industry))
+        return 'factory_storage_full';
+      if (raw.some(([input]) => !rawInputCodes.has(input))) throw new Error('Invalid saved factory reservation.');
+      if (raw.length > 0) await client.query(
+        `UPDATE starter_farms SET ${raw.map(([input], index) => `${input} = ${input} + $${index + 2}`).join(', ')}
+        WHERE player_uid = $1`, [uid, ...raw.map(([, count]) => count)]);
+      for (const lot of lots) {
+        await client.query(`INSERT INTO farm_crop_lots (lot_id, player_uid, crop, quantity, quality)
+          OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (lot_id) DO UPDATE SET quantity = farm_crop_lots.quantity + EXCLUDED.quantity`,
+        [lot.lot_id, uid, lot.crop, lot.quantity, lot.quality]);
+      }
+      for (const [input, count] of manufactured) {
+        await client.query(`INSERT INTO farm_factory_stock (player_uid, product_code, quantity)
+          VALUES ($1, $2, $3) ON CONFLICT (player_uid, product_code)
+          DO UPDATE SET quantity = farm_factory_stock.quantity + EXCLUDED.quantity`, [uid, input, count]);
+      }
+      await client.query('DELETE FROM farm_factory_batches WHERE batch_id = $1', [batch.batch_id]);
+      await client.query('UPDATE farm_factories SET wear = GREATEST(0, wear - 1) WHERE player_uid = $1 AND factory_code = $2', [uid, code]);
+      return { delta: cost, reason: 'factory_refund' };
     }
     case 'collect_factory_batch': {
       if (!owns(factories, code)) return 'invalid_industry_code';
