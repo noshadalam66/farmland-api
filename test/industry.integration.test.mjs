@@ -199,4 +199,21 @@ test('cancelling a waiting batch restores reserved grades and the fee once', asy
   assert.equal(refunded.state.market.nextSalePrices.rice, active.market.nextSalePrices.rice);
   assert.deepEqual(refunded.state.industry.batches, active.industry.batches);
   assert.equal(refunded.state.industry.status.rice_mill.wear, active.industry.status.rice_mill.wear);
+  const requeued = await apply('queue_factory_batch', refunded.state.revision, 'package_rice');
+  const boosted = await apply('boost_factory', requeued.revision, 'rice_mill');
+  assert.equal(boosted.wallet.coins, requeued.wallet.coins - 3);
+  assert.equal(boosted.industry.batches[0].boosted, true);
+  assert.equal(Date.parse(boosted.industry.batches[1].startsAt), Date.parse(boosted.industry.batches[0].readyAt));
+  assert.equal((await store.execute(uid, command('boost_factory', boosted.revision, 'rice_mill'))).code, 'factory_batch_already_boosted');
+  const paused = await apply('pause_factory', boosted.revision, 'rice_mill');
+  assert.ok(paused.industry.batches.every((batch) => batch.pausedAt));
+  const { rows: [timers] } = await pool.query(`SELECT count(*)::int AS count FROM farm_simulation_timers
+    WHERE player_uid = $1 AND activity = 'factory_batch'`, [uid]);
+  assert.equal(timers.count, 0);
+  assert.equal((await store.execute(uid, command('collect_factory_batch', paused.revision, 'rice_mill'))).code, 'factory_queue_paused');
+  await pool.query("UPDATE farm_factory_batches SET paused_at = paused_at - interval '10 seconds' WHERE player_uid = $1", [uid]);
+  const resumed = await apply('resume_factory', paused.revision, 'rice_mill');
+  assert.ok(resumed.industry.batches.every((batch) => !batch.pausedAt));
+  assert.ok(Date.parse(resumed.industry.batches[0].readyAt) >= Date.parse(boosted.industry.batches[0].readyAt) + 10_000);
+
 });

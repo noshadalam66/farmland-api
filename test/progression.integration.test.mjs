@@ -36,6 +36,9 @@ test('receipts award progression once and repeat actions reach a daily XP cap', 
     result = first;
   }
   assert.equal(result.state.progression.level, 2);
+  assert.equal(result.state.progression.daily.goals.find((goal) => goal.key === 'daily_harvest').completed, true);
+  assert.equal(result.state.progression.weekly.goals.find((goal) => goal.key === 'weekly_harvest').progress, 11);
+  assert.ok(result.state.progression.weekly.end >= result.state.progression.daily.end);
   assert.equal(result.state.progression.achievements.find((goal) => goal.key === 'field_work').completed, true);
   assert.deepEqual((await store.load(uid)).progression, result.state.progression);
 });

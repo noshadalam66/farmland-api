@@ -5,6 +5,7 @@ export type EconomyMetrics = {
   expenses: number;
   refunds: number;
   sold: Record<string, number>;
+  history: { day: string; crop: string; units: number; revenue: number }[];
 };
 
 type TownDemand = { residents: number; served: { jobs: number; retail?: number }; wellbeing: number };

@@ -95,7 +95,7 @@ export type FarmState = {
   revision: number;
   inventory: Record<'wheat' | 'corn' | 'rice' | Product, number> & Partial<Record<typeof extraCrops[number] | 'wool' | 'meat', number>>;
   wallet: { coins: number };
-  market: { sellPrices: Record<Crop, number>; nextSalePrices?: Record<Crop, number> };
+  market: { history?: EconomyMetrics['history']; sellPrices: Record<Crop, number>; nextSalePrices?: Record<Crop, number> };
   cropGrowthMilliseconds: Record<Crop, number>;
   fieldQueueEnabled: true;
   bulkFieldsEnabled: true;
@@ -316,6 +316,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
 function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, now: Date) {
   const quotes = localCropPrices(sellPrices, state.market.nextSalePrices ?? sellPrices, metrics, state.town, farm, now);
   state.market.nextSalePrices = quotes;
+  state.market.history = metrics.history;
   const localValue = crops.reduce((total, crop) => total + farm[crop] * quotes[crop], 0);
   const animalGoodsValue = farm.milk * animalProductPrices.milk + farm.eggs * animalProductPrices.eggs
     + farm.wool * animalProductPrices.wool + farm.meat * animalProductPrices.meat;
@@ -564,6 +565,9 @@ export class FarmStore {
       case 'service_factory':
       case 'build_factory':
       case 'queue_factory_batch':
+      case 'pause_factory':
+      case 'resume_factory':
+      case 'boost_factory':
       case 'cancel_factory_batch':
       case 'collect_factory_batch':
       case 'sell_factory_product': {
