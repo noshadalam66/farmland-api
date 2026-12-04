@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { FarmStore } from '../dist/farm.js';
-import { LeaderboardStore } from '../dist/leaderboard.js';
+import { LeaderboardStore, parseLeaderboardWeights } from '../dist/leaderboard.js';
 
 test('harvest ranking uses committed actions and reveals only opted-in aliases', async (t) => {
   assert.ok(process.env.TEST_DATABASE_URL, 'Set TEST_DATABASE_URL to a test database with migration 000012.');
@@ -90,6 +90,8 @@ test('empire boards rank current server assets without exposing opted-out farms'
   t.after(async () => {
     try {
       await app.close();
+      await pool.query(`DELETE FROM farm_leaderboard_publications
+        WHERE day = (statement_timestamp() AT TIME ZONE 'UTC')::date OR day = '2025-03-03'`);
       await pool.query('DELETE FROM farm_leaderboard_preferences WHERE player_uid = ANY($1)', [players]);
       await pool.query('DELETE FROM starter_farms WHERE player_uid = ANY($1)', [players]);
     } finally {
@@ -117,6 +119,34 @@ test('empire boards rank current server assets without exposing opted-out farms'
     assert.equal(result.statusCode, 200, result.body);
     assert.equal(result.json().category, category);
   }
+  const custom = new LeaderboardStore(pool, parseLeaderboardWeights('100,0,0,0,0'));
+  assert.throws(() => parseLeaderboardWeights('80,0,0,0,0'));
+  assert.equal((await custom.readEmpire(first, 'empire')).yourRank.score, (await custom.readEmpire(first, 'farming')).yourRank.score);
+  await board.publishToday();
+  await pool.query('UPDATE starter_farms SET coins = 100 WHERE player_uid = $1', [second]);
+  await board.publishToday();
+  assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [100, 40]);
+
+  for (const period of ['weekly', 'monthly', 'seasonal']) {
+    const published = await read(`wealth?period=${period}`);
+    assert.equal(published.statusCode, 200, published.body);
+    assert.equal(published.json().period, period);
+    assert.ok(published.json().snapshotDay);
+    assert.deepEqual(published.json().entries.map((entry) => entry.score), [40, 30]);
+  }
+  assert.equal((await read('wealth?period=monthly&date=2025-02-30')).statusCode, 400);
+  await pool.query("INSERT INTO farm_leaderboard_publications(day, weights) VALUES ('2025-03-03', ARRAY[20,20,20,20,20])");
+  await pool.query("INSERT INTO farm_leaderboard_scores VALUES ('2025-03-03', 'wealth', $1, 9)", [first]);
+  assert.deepEqual((await read('wealth?period=weekly&date=2025-03-07')).json().entries.map((entry) => entry.score), [9]);
+  assert.equal((await read('wealth?period=weekly&date=2025-03-10')).json().snapshotDay, null);
+
+  await pool.query("INSERT INTO farm_leaderboard_holds (player_uid, reason) VALUES ($1, 'manual review')", [first]);
+  assert.deepEqual((await read('wealth?period=weekly')).json().entries.map((entry) => entry.score), [30]);
+  await pool.query("DELETE FROM farm_leaderboard_holds WHERE player_uid = $1", [first]);
+  await pool.query("INSERT INTO farm_progression_tracks VALUES ($1, 'farming', 5001, 25)", [second]);
+  await pool.query(`INSERT INTO farm_progression_days VALUES (
+    $1, 'farming', (statement_timestamp() AT TIME ZONE 'UTC')::date, 5001)`, [second]);
+  assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [40]);
   await board.setEnabled(first, false);
-  assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [30]);
+  assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), []);
 });

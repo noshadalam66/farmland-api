@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000049 before using the current farming API.
+Apply migrations through 000051 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -488,3 +488,9 @@ Migration 000050 adds live empire ranks for overall score, wealth, farming,
 livestock, industry, city and sustainability. Scores use committed server
 state, and the existing leaderboard visibility applies to every category.
 The harvest-count route remains available.
+
+Migration 000051 adds daily publications. The weekly, monthly and quarterly
+season views select the latest published standings within the chosen UTC
+period. The archive starts on deployment. An opt-out or review hold hides
+the farm from historical views as well as live rankings. Screening also
+excludes farms with harvesting activity above the modeled maximum.

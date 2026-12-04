@@ -2,7 +2,7 @@
 
 Use a staging PostgreSQL instance reachable from the Docker host and a
 matching Firebase project with Email/Password authentication enabled.
-Apply the database repository's migrations through 000049 before starting
+Apply the database repository's migrations through 000051 before starting
 the services. Use the Firebase project's public web API key in client builds
 and a dedicated staging service identity for the API.
 
@@ -287,3 +287,9 @@ datasets are still being prepared.
 The Cloud Run API uses one minimum instance and instance-based CPU
 allocation so the farm timer worker runs between requests. This setting
 keeps compute allocated during idle periods.
+
+Set `LEADERBOARD_WEIGHTS` in the API environment (or
+`workload.leaderboard_weights` in Terraform) to five whole percentages
+totaling 100. The order is farming, livestock, industry, city and
+sustainability. The default gives each category 20 percent. The publisher
+runs in the API process and retries on its next minute tick.

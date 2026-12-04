@@ -48,6 +48,7 @@ resource "google_cloud_run_v2_service" "api" {
       dynamic "env" {
         for_each = {
           FIREBASE_PROJECT_ID    = each.value.firebase_project_id
+          LEADERBOARD_WEIGHTS    = each.value.leaderboard_weights
           WEB_ORIGIN             = each.value.web_origin
           TERRAIN_ROOT           = "/terrain/artifacts"
           TERRAIN_REGION_CATALOG = "/terrain/datasets/terrain-regions.json"

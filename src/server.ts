@@ -8,7 +8,7 @@ import { access } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { startFarmSimulation } from './farm-simulation.js';
 import { FarmStore } from './farm.js';
-import { LeaderboardStore } from './leaderboard.js';
+import { LeaderboardStore, parseLeaderboardWeights, startLeaderboardPublishing } from './leaderboard.js';
 import { ProfileStore } from './profile.js';
 import { readTerrainSourceConfig, terrainRegionOptions } from './terrain-sources.js';
 import { createTerrainPreview } from './terrain-preview.js';
@@ -25,7 +25,7 @@ const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
 const services = pool && FIREBASE_PROJECT_ID ? {
   store: new FarmStore(pool, TERRAIN_ROOT),
-  leaderboard: new LeaderboardStore(pool),
+  leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS)),
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
@@ -47,8 +47,11 @@ const app = createApp(services, WEB_ORIGIN);
 const stopFarmSimulation = pool ? startFarmSimulation(pool, (error) => {
   app.log.error({ err: error }, 'Farm simulation batch failed');
 }) : undefined;
+const stopLeaderboardPublishing = services ? startLeaderboardPublishing(services.leaderboard, (error) => {
+  app.log.error({ err: error }, 'Leaderboard publication failed');
+}) : undefined;
 app.addHook('onClose', async () => {
-  await stopFarmSimulation?.();
+  await Promise.all([stopFarmSimulation?.(), stopLeaderboardPublishing?.()]);
   await pool?.end();
 });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
