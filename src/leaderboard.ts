@@ -28,6 +28,8 @@ type RankedEmpire = { rank: number; name: string; score: number; isYou: boolean 
 
 const periods = ['live', 'weekly', 'monthly', 'seasonal'] as const;
 type RankingPeriod = typeof periods[number];
+const components = ['farming', 'livestock', 'industry', 'city', 'sustainability'] as const;
+type ScoreComponent = { category: typeof components[number]; score: number; weight: number };
 const equalWeights = [20, 20, 20, 20, 20];
 
 export function parseLeaderboardWeights(raw: string | undefined): number[] {
@@ -120,9 +122,20 @@ export class LeaderboardStore {
       ? `SELECT player_uid, score FROM farm_leaderboard_scores
          WHERE category = $3 AND day = (SELECT day FROM publication)`
       : `SELECT player_uid, ${scoreColumns[category] ?? empireScore('weights.value')} AS score FROM farm_empire_leaderboard_scores`;
-    const { rows: [board] } = await this.pool.query<{ enabled: boolean; entries: RankedEmpire[]; your_rank: RankedEmpire | null; snapshot_day: string | null }>(
+    const componentScores = bounds
+      ? `SELECT component.category, COALESCE(published.score, 0) AS score, component.weight, component.position
+         FROM publication CROSS JOIN unnest($6::text[], publication.weights) WITH ORDINALITY
+           AS component(category, weight, position)
+         LEFT JOIN farm_leaderboard_scores AS published
+           ON published.day = publication.day AND published.player_uid = $1 AND published.category = component.category`
+      : `SELECT component.category, component.score, component.weight, component.position
+         FROM farm_empire_leaderboard_scores AS source
+         CROSS JOIN unnest($6::text[], ARRAY[farming, livestock, industry, city, sustainability], $2::integer[])
+           WITH ORDINALITY AS component(category, score, weight, position)
+         WHERE source.player_uid = $1`;
+    const { rows: [board] } = await this.pool.query<{ enabled: boolean; entries: RankedEmpire[]; your_rank: RankedEmpire | null; snapshot_day: string | null; breakdown: ScoreComponent[] | null }>(
       `WITH publication AS (
-         SELECT day FROM farm_leaderboard_publications
+         SELECT day, weights FROM farm_leaderboard_publications
          WHERE $3::text IS NOT NULL AND day >= $4::date AND day < $5::date ORDER BY day DESC LIMIT 1
        ), weights AS (SELECT $2::integer[] AS value), scores AS (
          SELECT selected.* FROM weights CROSS JOIN LATERAL (${scores}) AS selected
@@ -141,11 +154,15 @@ export class LeaderboardStore {
          COALESCE((SELECT jsonb_agg(entry ORDER BY rank, public_id)
            FROM (SELECT entry, rank, public_id FROM entries ORDER BY rank, public_id LIMIT 20) AS leaders), '[]'::jsonb) AS entries,
          (SELECT entry FROM entries WHERE player_uid = $1) AS your_rank,
-         (SELECT day::text FROM publication) AS snapshot_day`,
-      [playerUid, this.weights, category, bounds?.from ?? null, bounds?.until ?? null],
+         (SELECT day::text FROM publication) AS snapshot_day,
+         CASE WHEN $3 = 'empire' AND EXISTS (SELECT 1 FROM entries WHERE player_uid = $1) THEN (
+           SELECT jsonb_agg(jsonb_build_object('category', category, 'score', score, 'weight', weight) ORDER BY position)
+           FROM (${componentScores}) AS component_scores
+         ) END AS breakdown`,
+      [playerUid, this.weights, category, bounds?.from ?? null, bounds?.until ?? null, components],
     );
     return { category, period, snapshotDay: board.snapshot_day, enabled: board.enabled,
-      entries: board.entries, yourRank: board.your_rank };
+      entries: board.entries, yourRank: board.your_rank, breakdown: board.breakdown };
   }
 
   async setEnabled(playerUid: string, enabled: boolean): Promise<void> {

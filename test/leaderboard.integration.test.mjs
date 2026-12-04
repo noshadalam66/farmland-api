@@ -123,6 +123,14 @@ test('empire boards rank current server assets without exposing opted-out farms'
   assert.throws(() => parseLeaderboardWeights('80,0,0,0,0'));
   assert.equal((await custom.readEmpire(first, 'empire')).yourRank.score, (await custom.readEmpire(first, 'farming')).yourRank.score);
   await board.publishToday();
+  for (const query of ['empire', 'empire?period=weekly']) {
+    const result = (await read(query)).json();
+    assert.equal(result.breakdown.length, 5);
+    assert.equal(result.breakdown.reduce((total, component) => total + component.weight, 0), 100);
+    assert.equal(Math.floor(result.breakdown.reduce((total, component) =>
+      total + component.score * component.weight, 0) / 100), result.yourRank.score);
+    assert.equal((await read(query, hidden)).json().breakdown, null);
+  }
   await pool.query('UPDATE starter_farms SET coins = 100 WHERE player_uid = $1', [second]);
   await board.publishToday();
   assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [100, 40]);
