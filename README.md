@@ -352,7 +352,7 @@ differs from the last crop harvested on that field, watering and
 fertilizing it increases the harvest to three units. Both settings
 use the normal command and revision protections.
 
-Apply migrations through 000047 before using the current farming API.
+Apply migrations through 000049 before using the current farming API.
 `cropSeedPrices` contains coin costs per plot. Planting both plots charges for
 two seeds in one transaction. Queueing prepays the next seed, replacing it
 settles the price difference, and clearing it refunds the reservation.
@@ -475,3 +475,9 @@ settlement, trade, exploration and sustainability. For each track,
 the first five events in a UTC day give four XP each, the next five
 give one each, and later events still count toward achievements.
 The farm snapshot includes the current rank, next threshold and achievements.
+
+Migration 000049 enables level-gated acquisitions on new farms and keeps
+preexisting farms' access. Quarterly goals use UTC calendar quarters. Each
+completed season earns one 24-coin reward. Prestige is cosmetic and can be
+claimed once per 100 XP beyond the level-ten threshold without resetting XP,
+inventory or unlocks. Claims use the farm command receipt and revision.

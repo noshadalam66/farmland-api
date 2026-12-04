@@ -49,6 +49,8 @@ test('farm commands preserve progress across sessions and retries', async (t) =>
   assert.equal(preflight.statusCode, 204);
   assert.equal(preflight.headers['access-control-allow-origin'], 'https://farm.example');
 
+  // This scenario exercises existing farms' previously available features.
+  await pool.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned) VALUES ($1, false)', [playerUid]);
   const initial = (await load('android')).json();
   assert.equal(initial.revision, 0);
   assert.equal((await submit('web', { commandId: randomUUID(), expectedRevision: 0,

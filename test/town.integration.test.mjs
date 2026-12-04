@@ -47,6 +47,7 @@ test('town buildings charge once and residents arrive from server time', async (
     commandId: randomUUID(), expectedRevision, action, ...(building ? { building } : {}),
   });
 
+  await pool.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned) VALUES ($1, false)', [uid]);
   assert.equal((await send(command(0, 'build_town', 'road'))).json().code, 'town_requires_expansion');
   await pool.query('UPDATE starter_farms SET coins = 60, starter_parcel_owned = true WHERE player_uid = $1', [uid]);
   const expansion = (await send(command(0, 'buy_parcel'))).json();
