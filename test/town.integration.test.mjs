@@ -136,6 +136,22 @@ test('town buildings charge once and residents arrive from server time', async (
     assert.equal(state.wallet.coins, next.wallet.coins + demandReward(reward));
     next = state;
   }
+  const cancel = { ...order, action: 'cancel_town_order', orderKey: 'retail_yogurt',
+    commandId: randomUUID(), expectedRevision: next.revision };
+  const cancelledResponse = await send(cancel);
+  assert.equal(cancelledResponse.statusCode, 200, cancelledResponse.body);
+  const cancelled = cancelledResponse.json();
+  assert.deepEqual(cancelled.wallet, next.wallet);
+  assert.deepEqual(cancelled.inventory, next.inventory);
+  assert.equal(cancelled.revision, next.revision + 1);
+  assert.deepEqual((await send(cancel, 'second')).json(), cancelled);
+  const offers = (await load('second')).json().townOrders.offers;
+  assert.equal(offers.find((offer) => offer.key === cancel.orderKey).cancelled, true);
+  assert.equal((await send({ ...cancel, action: 'fulfil_town_order', commandId: randomUUID(),
+    expectedRevision: cancelled.revision })).json().code, 'town_order_cancelled');
+  assert.equal((await send({ ...cancel, orderKey: order.orderKey, commandId: randomUUID(),
+    expectedRevision: cancelled.revision })).json().code, 'town_order_fulfilled');
+
   const orderCredits = await pool.query(
     "SELECT coin_delta FROM farm_wallet_entries WHERE player_uid = $1 AND reason = 'town_order' ORDER BY coin_delta", [uid],
   );

@@ -46,7 +46,7 @@ export function progressionUnlock(action: string, fields: { crop?: string | null
   if (['plant', 'plant_both', 'queue_crop'].includes(action) &&
       ['barley', 'soybean', 'cotton', 'sugarcane', 'fruit'].includes(fields.crop ?? '')) return 3;
   if (action === 'build_factory') return fields.industryCode === 'dairy' || fields.industryCode === 'rice_mill' ? 4 : 5;
-  if (action === 'fulfil_town_order') {
+  if (action === 'fulfil_town_order' || action === 'cancel_town_order') {
     if (fields.orderKey === 'export_clothing') return 9;
     if (fields.orderKey === 'wholesale_rice') return 4;
   }
