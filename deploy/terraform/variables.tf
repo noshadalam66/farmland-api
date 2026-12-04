@@ -24,6 +24,7 @@ variable "workload" {
     terrain_nfs_ip       = string
     terrain_nfs_path     = string
     database_url_version = string
+    leaderboard_weights  = optional(string, "20,20,20,20,20")
   })
   default = null
 }

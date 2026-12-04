@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set the staging database connection}
+      LEADERBOARD_WEIGHTS: ${LEADERBOARD_WEIGHTS:-20,20,20,20,20}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?Set the staging Firebase project}
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_credentials
       WEB_ORIGIN: ${WEB_ORIGIN:?Set the staging web origin}
