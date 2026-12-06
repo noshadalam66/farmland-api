@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 
-type RankedFarm = { rank: number; name: string; harvests: number; isYou: boolean };
+type RankedFarm = { rank: number; publicId: string; name: string; harvests: number; isYou: boolean };
 type Leaderboard = {
   category: 'harvests';
   enabled: boolean;
@@ -24,7 +24,7 @@ function empireScore(weights: string) {
 }
 type EmpireCategory = keyof typeof scoreColumns;
 const empireCategories = Object.keys(scoreColumns);
-type RankedEmpire = { rank: number; name: string; score: number; isYou: boolean };
+type RankedEmpire = { rank: number; publicId: string; name: string; score: number; isYou: boolean };
 
 const periods = ['live', 'weekly', 'monthly', 'seasonal'] as const;
 type RankingPeriod = typeof periods[number];
@@ -81,7 +81,7 @@ export class LeaderboardStore {
          FROM harvest_scores WHERE harvests > 0
        ), entries AS (
          SELECT player_uid, rank, public_id, jsonb_build_object(
-           'rank', rank, 'name', 'Farm ' || left(replace(public_id::text, '-', ''), 12),
+           'rank', rank, 'publicId', public_id, 'name', 'Farm ' || left(replace(public_id::text, '-', ''), 12),
            'harvests', harvests, 'isYou', player_uid = $1
          ) AS entry FROM ranked
        )
@@ -146,7 +146,7 @@ export class LeaderboardStore {
            SELECT 1 FROM farm_leaderboard_exclusions WHERE player_uid = scores.player_uid)
        ), entries AS (
          SELECT player_uid, rank, public_id, jsonb_build_object(
-           'rank', rank, 'name', 'Farm ' || left(replace(public_id::text, '-', ''), 12),
+           'rank', rank, 'publicId', public_id, 'name', 'Farm ' || left(replace(public_id::text, '-', ''), 12),
            'score', score, 'isYou', player_uid = $1
          ) AS entry FROM ranked
        )
@@ -163,6 +163,24 @@ export class LeaderboardStore {
     );
     return { category, period, snapshotDay: board.snapshot_day, enabled: board.enabled,
       entries: board.entries, yourRank: board.your_rank, breakdown: board.breakdown };
+  }
+
+  async report(playerUid: string, publicId: string, category: EmpireCategory | 'harvests') {
+    const { rows: [result] } = await this.pool.query<{ accepted: boolean }>(
+      `WITH target AS (
+         SELECT preference.player_uid FROM farm_leaderboard_preferences AS preference
+         WHERE public_id = $2 AND enabled AND preference.player_uid <> $1
+       ), reporter AS (
+         SELECT player_uid FROM starter_farms WHERE player_uid = $1
+       ), saved AS (
+         INSERT INTO farm_leaderboard_reports (reporter_uid, target_uid, category)
+         SELECT reporter.player_uid, target.player_uid, $3 FROM reporter CROSS JOIN target
+         ON CONFLICT DO NOTHING
+       )
+       SELECT EXISTS (SELECT 1 FROM reporter CROSS JOIN target) AS accepted`,
+      [playerUid, publicId, category],
+    );
+    return result.accepted;
   }
 
   async setEnabled(playerUid: string, enabled: boolean): Promise<void> {
@@ -202,6 +220,18 @@ export function registerLeaderboardRoutes(api: FastifyInstance, store: Leaderboa
     if (!Number.isFinite(anchor.getTime()) || (request.query.date && anchor.toISOString().slice(0, 10) !== request.query.date))
       return reply.code(400).send({ code: 'invalid_ranking_date' });
     return store.readEmpire(request.playerUid, request.params.category, request.query.period, anchor);
+  });
+  api.post<{ Body: { publicId: string; category: EmpireCategory | 'harvests' } }>('/leaderboard/reports', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['publicId', 'category'],
+      properties: {
+        publicId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
+        category: { type: 'string', enum: ['harvests', ...empireCategories] },
+      },
+    } },
+  }, async (request, reply) => {
+    if (!await store.report(request.playerUid, request.body.publicId, request.body.category))
+      return reply.code(404).send({ code: 'ranking_report_target_unavailable' });
+    return reply.code(204).send();
   });
   api.put<{ Body: { enabled: boolean } }>('/leaderboard/preferences', {
     schema: { body: {

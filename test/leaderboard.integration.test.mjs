@@ -74,6 +74,16 @@ test('harvest ranking uses committed actions and reveals only opted-in aliases',
   for (const uid of players) assert.ok(!ranked.body.includes(uid));
   assert.equal((await read(privateFarm)).json().yourRank, null);
 
+  const report = (publicId) => app.inject({ method: 'POST', url: '/v1/leaderboard/reports',
+    headers: { authorization: `Bearer ${leader}` }, payload: { publicId, category: 'harvests' } });
+  const target = data.entries.find((entry) => !entry.isYou);
+  assert.equal((await report(data.yourRank.publicId)).statusCode, 404);
+  assert.equal((await report(randomUUID())).statusCode, 404);
+  assert.equal((await report(target.publicId)).statusCode, 204);
+  assert.equal((await report(target.publicId)).statusCode, 204);
+  const reports = await pool.query('SELECT category FROM farm_leaderboard_reports WHERE reporter_uid = $1', [leader]);
+  assert.deepEqual(reports.rows, [{ category: 'harvests' }]);
+
   assert.equal((await preference(leader, false)).statusCode, 204);
   assert.equal((await read(leader)).json().yourRank, null);
   assert.equal((await read(tied)).json().entries.length, 2);
