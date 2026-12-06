@@ -10,7 +10,7 @@ import { animalCapacity, animalFeedCost, incubatesEggs, housing, housingOccupanc
 import { bakeryExpression, bakeryState, planBakeryAction, type Bakery, type BakeryAction, type BakeryError } from './bakery.js';
 import { millExpression, millState, planMillAction, type Mill, type MillAction, type MillError } from './mill.js';
 
-import { activateTownHousing, cityBudgetPaidExpression, cityBudgetPeriod, constructBuilding, constructionPrice, serviceUpgradePrice, upgradeTownService, townBuildingsExpression, townState,
+import { activateTownHousing, cityBudgetPaidExpression, cityBudgetPeriod, constructBuilding, constructionPrice, serviceUpgradePrice, upgradeTownService, setTownStaff, staffLimit, type TownServiceAction, townBuildingsExpression, townState,
   type BuildingKind, type TownBuilding, type TownError } from './town.js';
 
 import { orderOutcomesExpression, openTownOrder, orderState, planTownOrder, utcOrderDate,
@@ -34,7 +34,7 @@ export type FarmCommand = {
   orderKey?: TownOrderKey;
   orderDate?: string;
 } & (
-  | { action: 'upgrade_town_service'; townBuildingId: string; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: TownServiceAction; townBuildingId: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: IndustryAction; industryCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'plant'; species?: never; animalId?: never; crop?: Crop; plotId?: PlotId }
   | { action: 'plant_both'; species?: never; animalId?: never; crop: Crop; plotId?: never }
@@ -461,7 +461,7 @@ export class FarmStore {
       [playerUid, command.commandId],
     );
 
-    const townBuildingId = command.action === 'upgrade_town_service' ? command.townBuildingId.toLowerCase() : null;
+    const townBuildingId = 'townBuildingId' in command ? command.townBuildingId.toLowerCase() : null;
     const commandCrop = command.action === 'plant' ? command.crop ?? 'wheat' : command.crop ?? null;
     const isCareCommand = command.action === 'water' || command.action === 'fertilize' || command.action === 'treat_pests';
     const isQueueCommand = command.action === 'queue_crop' || command.action === 'clear_crop_queue';
@@ -876,6 +876,22 @@ export class FarmStore {
         updatedPaid = true;
         updated = await this.adjustWallet(client, playerUid, coinDelta);
         updatedBuildings = await activateTownHousing(client, playerUid, buildings, now, updatedPaid);
+        break;
+      }
+      case 'assign_town_staff':
+      case 'release_town_staff': {
+        const building = buildings.find((entry) => entry.buildingId === townBuildingId);
+        if (!building || !staffLimit(building)) return { ok: false, code: 'town_service_not_found', state };
+        const assigning = command.action === 'assign_town_staff';
+        const count = building.assignedStaff ?? 0;
+        if (assigning && count >= staffLimit(building)) return { ok: false, code: 'town_staff_full', state };
+        if (assigning && state.town.availableStaff === 0) return { ok: false, code: 'town_staff_unavailable', state };
+        if (!assigning && count === 0) return { ok: false, code: 'town_staff_empty', state };
+        const assignedStaff = count + (assigning ? 1 : -1);
+        await setTownStaff(client, playerUid, building.buildingId, assignedStaff);
+        updatedBuildings = await activateTownHousing(client, playerUid,
+          buildings.map((entry) => entry === building ? { ...entry, assignedStaff } : entry), now, paid);
+        updated = await this.adjustWallet(client, playerUid, 0);
         break;
       }
       case 'upgrade_town_service': {

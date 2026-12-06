@@ -327,4 +327,18 @@ test('city apartments wait for staffing, safety and utilities before residents a
   assert.equal((await store.execute(uid, { ...upgrade, commandId: randomUUID(), expectedRevision: result.state.revision })).code,
     'town_service_max_tier');
   assert.deepEqual((await store.load(uid)).town.buildings, result.state.town.buildings);
+  const assign = { ...action('assign_town_staff', result.state.revision), townBuildingId: school.buildingId };
+  const assigned = await store.execute(uid, assign);
+  assert.equal(assigned.ok, true, JSON.stringify(assigned));
+  assert.deepEqual(await store.execute(uid, assign), assigned);
+  assert.equal(assigned.state.town.availableStaff, result.state.town.availableStaff - 1);
+  assert.equal(assigned.state.town.capacities.education, result.state.town.capacities.education + 2);
+  const afterReload = await store.load(uid);
+  assert.equal(afterReload.town.buildings.find((entry) => entry.buildingId === school.buildingId).assignedStaff, 1);
+  const released = await store.execute(uid, {
+    ...action('release_town_staff', afterReload.revision), townBuildingId: school.buildingId,
+  });
+  assert.equal(released.ok, true, JSON.stringify(released));
+  assert.equal(released.state.town.availableStaff, result.state.town.availableStaff);
+  assert.equal(released.state.town.capacities.education, result.state.town.capacities.education);
 });
