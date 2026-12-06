@@ -1,3 +1,4 @@
+import type { AccountStore } from './account.js';
 import { industryActions, industryCodes } from './industry.js';
 import { farmReturnSummary } from './farm-return.js';
 import type { TerrainStorage } from './terrain-storage.js';
@@ -22,13 +23,14 @@ type FarmServices = {
   leaderboard?: LeaderboardStore;
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
+  accountStore?: AccountStore;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
   terrainStorage?: Pick<TerrainStorage, 'links' | 'removeWorld'>;
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
-  verifyToken: (token: string) => Promise<{ uid: string }>;
+  verifyToken: (token: string) => Promise<{ uid: string; auth_time?: number }>;
 };
 
 const commandSchema = {
@@ -136,11 +138,33 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       try {
         const player = await services.verifyToken(token);
         request.playerUid = player.uid;
+        if (request.routeOptions.url === '/v1/account/delete' && request.method === 'POST') {
+          if (!player.auth_time || Date.now() / 1000 - player.auth_time > 300)
+            return reply.code(403).send({ code: 'recent_sign_in_required' });
+        } else if (services.accountStore && await services.accountStore.erased(player.uid)) {
+          return reply.code(401).send({ code: 'unauthorized' });
+        }
       } catch {
         return reply.code(401).send({ code: 'unauthorized' });
       }
     });
     farmApi.decorateRequest('playerUid', '');
+    if (services.accountStore) {
+      const account = services.accountStore;
+      farmApi.post('/account/delete', {
+        schema: { body: { type: 'object', additionalProperties: false, required: ['confirm'],
+          properties: { confirm: { const: true } } } },
+      }, async (request, reply) => {
+        try {
+          if (!await account.erase(request.playerUid))
+            return reply.code(409).send({ code: 'terrain_generation_active' });
+          return reply.code(204).send();
+        } catch (error) {
+          request.log.error({ err: error }, 'Account deletion failed');
+          return reply.code(503).send({ code: 'account_deletion_unavailable' });
+        }
+      });
+    }
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));

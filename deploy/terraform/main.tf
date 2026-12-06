@@ -116,3 +116,17 @@ output "database_url_secret" { value = google_secret_manager_secret.database_url
 output "artifact_registry" { value = google_artifact_registry_repository.images.id }
 output "backup_bucket" { value = google_storage_bucket.private_backups.name }
 output "network" { value = google_compute_network.private.id }
+
+
+resource "google_project_iam_custom_role" "account_erasure" {
+  project     = var.project_id
+  role_id     = "farmlandAccountErasure"
+  title       = "FarmLand account erasure"
+  permissions = ["firebaseauth.users.delete"]
+}
+
+resource "google_project_iam_member" "account_erasure" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.account_erasure.name
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}

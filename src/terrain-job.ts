@@ -63,24 +63,37 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
     }
   }
 
-  if (!failureCode && config.terrainStorage) {
-    try {
-      await config.terrainStorage.publish(job.worldId, job.leaseId, output);
-    } catch {
-      console.warn(JSON.stringify({ event: 'terrain_cloud_publish_failed', artifactId: job.leaseId }));
-    }
-  }
-
   const status = failureCode ? 'failed' : 'ready';
-  const result = await pool.query(
-    `UPDATE world_requests
-     SET status = $3, lease_id = NULL, lease_expires_at = NULL,
+  const client = await pool.connect();
+  let completed = false;
+  try {
+    await client.query('BEGIN');
+    const lease = await client.query(`SELECT 1 FROM world_requests
+      WHERE world_id = $1 AND lease_id = $2 AND status = 'generating'
+        AND lease_expires_at > statement_timestamp() FOR UPDATE`, [job.worldId, job.leaseId]);
+    if (lease.rowCount) {
+      if (!failureCode && config.terrainStorage) {
+        try {
+          await config.terrainStorage.publish(job.worldId, job.leaseId, output);
+        } catch {
+          console.warn(JSON.stringify({ event: 'terrain_cloud_publish_failed', artifactId: job.leaseId }));
+        }
+      }
+      await client.query(
+        `UPDATE world_requests SET status = $3, lease_id = NULL, lease_expires_at = NULL,
          artifact_id = CASE WHEN $3 = 'ready' THEN $2::uuid ELSE NULL END, failure_code = $4
-     WHERE world_id = $1 AND lease_id = $2 AND status = 'generating'
-       AND lease_expires_at > statement_timestamp()`,
-    [job.worldId, job.leaseId, status, failureCode],
-  );
-
-  if (failureCode || result.rowCount === 0) await rm(output, { recursive: true, force: true });
-  return result.rowCount === 0 ? 'lease_lost' : status;
+         WHERE world_id = $1 AND lease_id = $2`,
+        [job.worldId, job.leaseId, status, failureCode],
+      );
+      completed = true;
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  if (failureCode || !completed) await rm(output, { recursive: true, force: true });
+  return completed ? status : 'lease_lost';
 }

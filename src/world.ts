@@ -44,6 +44,11 @@ function validBoundary(area: PreviewArea) {
 const worldColumns = `world_id AS "worldId", request_id AS "requestId",
   latitude, longitude, area_km2 AS "areaKm2", side_meters AS "sideMeters", status, created_at AS "createdAt", failure_code AS "failureCode"`;
 
+export async function removeWorldTerrain(worldId: string, terrainRoot?: string, storage?: Pick<TerrainStorage, 'removeWorld'>) {
+  await storage?.removeWorld(worldId);
+  if (terrainRoot) await rm(join(terrainRoot, worldId), { recursive: true, force: true });
+}
+
 export class WorldStore {
   constructor(private readonly pool: Pool) {}
 
@@ -221,10 +226,7 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
   }, async (request, reply) => {
     const worldId = request.body.worldId.toLowerCase();
     try {
-      const removed = await store.removeReadyWorld(request.playerUid, worldId, async () => {
-        await storage?.removeWorld(worldId);
-        if (terrainRoot) await rm(join(terrainRoot, worldId), { recursive: true, force: true });
-      });
+      const removed = await store.removeReadyWorld(request.playerUid, worldId, () => removeWorldTerrain(worldId, terrainRoot, storage));
       if (removed) return reply.code(204).send();
       return reply.code(409).send({ code: 'world_not_ready_to_delete' });
     } catch (error) {
