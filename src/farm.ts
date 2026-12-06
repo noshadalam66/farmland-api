@@ -41,7 +41,7 @@ export type FarmCommand = {
   | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand' | 'treat_pests'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
-  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_prestige'; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_weekly_quest' | 'claim_prestige'; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_animal'; crop?: never; plotId?: never; species: AnimalSpecies; animalId?: never }
   | { action: 'feed_animal' | 'water_animal' | 'treat_animal' | 'collect_animal' | 'process_animal'; crop?: never; plotId?: never; species?: never; animalId: string }
   | { action: 'start_breeding'; crop?: never; plotId?: never; species?: never; animalId: string; partnerId: string }
@@ -119,7 +119,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'progression_locked' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
+  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -409,7 +409,7 @@ export class FarmStore {
     );
     const season = seasonBounds(now);
     const { rows: [{ animals, industry, processed, breeding, mill, bakery, buildings, paid, progression, seasonal, orderOutcomes }] } = await client.query<{ animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; progression: ProgressionTracks; seasonal: SeasonalMetrics; orderOutcomes: TownOrderOutcome[] }>(
-      `SELECT ${animalRosterExpression} AS animals, ${industryExpression} AS industry, ${processedAnimalsExpression} AS processed, ${breedingExpression} AS breeding, ${millExpression} AS mill, ${bakeryExpression} AS bakery, ${townBuildingsExpression} AS buildings, ${cityBudgetPaidExpression('$3::date')} AS paid, ${progressionExpression} AS progression, ${seasonalExpression('$4::date', '$5::date')} AS seasonal, ${orderOutcomesExpression('parameter')} AS "orderOutcomes" FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, utcOrderDate(now), cityBudgetPeriod(now), season.start, season.end],
+      `SELECT ${animalRosterExpression} AS animals, ${industryExpression} AS industry, ${processedAnimalsExpression} AS processed, ${breedingExpression} AS breeding, ${millExpression} AS mill, ${bakeryExpression} AS bakery, ${townBuildingsExpression} AS buildings, ${cityBudgetPaidExpression('$3::date')} AS paid, ${progressionExpression} AS progression, ${seasonalExpression('$4::date', '$5::date', '$6::timestamptz')} AS seasonal, ${orderOutcomesExpression('parameter')} AS "orderOutcomes" FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, utcOrderDate(now), cityBudgetPeriod(now), season.start, season.end, now],
     );
     const grades = await this.cropGrades(client, playerUid, farm);
     const economy = await this.economyMetrics(client, playerUid, now);
@@ -557,6 +557,7 @@ export class FarmStore {
     let updatedBuildings = buildings;
     let updatedPaid = paid;
     let budgetPeriod: string | null = null;
+    let questPeriod: string | null = null;
     let claimedSeason: string | null = null;
     let updatedOrderOutcomes = orderOutcomes;
     switch (command.action) {
@@ -812,6 +813,17 @@ export class FarmStore {
         updatedOrderOutcomes = [...orderOutcomes, command.orderKey];
         break;
       }
+      case 'claim_daily_quest':
+      case 'claim_weekly_quest': {
+        const quest = command.action === 'claim_daily_quest' ? progressAtStart.daily : progressAtStart.weekly;
+        if (quest.claimed) return { ok: false, code: 'quest_already_claimed', state };
+        if (!quest.canClaim) return { ok: false, code: 'quest_not_ready', state };
+        questPeriod = quest.start;
+        coinDelta = quest.reward;
+        reason = 'quest_reward';
+        updated = await this.adjustWallet(client, playerUid, coinDelta);
+        break;
+      }
       case 'claim_season': {
         if (progressAtStart.season.claimed) return { ok: false, code: 'season_already_claimed', state };
         if (!progressAtStart.season.canClaim) return { ok: false, code: 'season_not_ready', state };
@@ -1016,12 +1028,14 @@ export class FarmStore {
     const response = applyEconomy(snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery,
       updatedBuildings, updatedOrderOutcomes, updatedExpansion, resultGrades,
       updatedProcessed, updatedIndustry, updatedPaid), updated, economy, now);
-    response.progression = progressionState(progression, { ...seasonal, claimed: seasonal.claimed || claimedSeason !== null },
+    response.progression = progressionState(progression, { ...seasonal, claimed: seasonal.claimed || claimedSeason !== null,
+      dailyClaimed: seasonal.dailyClaimed || (questPeriod !== null && command.action === 'claim_daily_quest'),
+      weeklyClaimed: seasonal.weeklyClaimed || (questPeriod !== null && command.action === 'claim_weekly_quest') },
       now, updated.progression_gates, updated.prestige);
     const { rows: [receipt] } = await client.query<{ track: string | null }>(
-      `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date, parcel_code, industry_code, town_site, city_budget_period, progression_season)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING farm_progression_event(action) AS track`,
-      [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null, parcelCode, command.industryCode ?? null, command.townSite ?? null, budgetPeriod, claimedSeason],
+      `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date, parcel_code, industry_code, town_site, city_budget_period, progression_season, quest_period)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING farm_progression_event(action) AS track`,
+      [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null, parcelCode, command.industryCode ?? null, command.townSite ?? null, budgetPeriod, claimedSeason, questPeriod],
     );
     if (reason) {
       await client.query(
@@ -1035,8 +1049,8 @@ export class FarmStore {
     }
     if (receipt.track !== null) {
       const { rows: [progress] } = await client.query<{ tracks: ProgressionTracks; seasonal: SeasonalMetrics }>(
-        `SELECT ${progressionExpression} AS tracks, ${seasonalExpression('$2::date', '$3::date')} AS seasonal
-         FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, season.start, season.end]);
+        `SELECT ${progressionExpression} AS tracks, ${seasonalExpression('$2::date', '$3::date', '$4::timestamptz')} AS seasonal
+         FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, season.start, season.end, now]);
       response.progression = progressionState(progress.tracks, progress.seasonal, now, updated.progression_gates, updated.prestige);
     }
     if (reason || receipt.track !== null) {

@@ -60,6 +60,7 @@ test('new farms enforce unlocks and seasonal and prestige claims replay once', a
   assert.equal(opened.state.progression.gated, true);
   const early = await store.execute(uid, command('buy_animal', opened.state.revision, { species: 'chicken' }));
   assert.equal(early.code, 'progression_locked');
+  assert.equal((await store.execute(uid, command('claim_daily_quest', opened.state.revision))).code, 'quest_not_ready');
   assert.equal((await store.execute(uid, command('claim_season', opened.state.revision))).code, 'season_not_ready');
   assert.equal((await store.execute(uid, command('claim_prestige', opened.state.revision))).code, 'prestige_not_ready');
   await pool.query('UPDATE farm_progression_tracks SET xp = 500 WHERE player_uid = $1', [uid]);
@@ -88,4 +89,20 @@ test('new farms enforce unlocks and seasonal and prestige claims replay once', a
   assert.equal(promoted.state.progression.xp, 500);
   assert.deepEqual(await store.execute(uid, prestige), promoted);
   assert.deepEqual((await store.load(uid)).progression, promoted.state.progression);
+  await pool.query(`INSERT INTO farm_progression_days (player_uid, track, day, events)
+    SELECT $1, track, (statement_timestamp() AT TIME ZONE 'UTC')::date, events
+    FROM (VALUES ('farming', 16), ('livestock', 4), ('industry', 4)) AS progress(track, events)
+    ON CONFLICT (player_uid, track, day) DO UPDATE SET events = EXCLUDED.events`, [uid]);
+  let current = await store.load(uid);
+  for (const [period, action] of [['daily', 'claim_daily_quest'], ['weekly', 'claim_weekly_quest']]) {
+    const claim = command(action, current.revision);
+    const [result, retry] = await Promise.all([store.execute(uid, claim), store.execute(uid, claim)]);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result, retry);
+    assert.equal(result.state.wallet.coins - current.wallet.coins, current.progression[period].reward);
+    assert.equal(result.state.progression[period].claimed, true);
+    assert.equal((await store.execute(uid, command(action, result.state.revision))).code, 'quest_already_claimed');
+    current = result.state;
+  }
+  assert.deepEqual((await store.load(uid)).progression, current.progression);
 });
