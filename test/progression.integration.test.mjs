@@ -106,3 +106,39 @@ test('new farms enforce unlocks and seasonal and prestige claims replay once', a
   }
   assert.deepEqual((await store.load(uid)).progression, current.progression);
 });
+
+
+test('recognized biomes affect new crop timers and estimates across sessions', async (t) => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const uid = randomUUID();
+  const store = new FarmStore(pool, undefined, { regions: [{
+    bounds: { south: 20, north: 30, west: 40, east: 60 }, geography: { biome: 'River valley' },
+  }] });
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM world_requests WHERE player_uid = $1', [uid]);
+      await pool.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
+    } finally {
+      await pool.end();
+    }
+  });
+  const base = await store.load(uid);
+  await pool.query('INSERT INTO starter_farms (player_uid, coins, starter_parcel_owned) VALUES ($1, 100, true)', [uid]);
+  await pool.query(`INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2, status, artifact_id)
+    VALUES ($1, gen_random_uuid(), 25, 51, 1, 'ready', gen_random_uuid())`, [uid]);
+  const state = await store.load(uid);
+  assert.equal(state.cropBiome, 'River valley');
+  assert.equal(state.cropBiomeGrowthPercent.rice, 85);
+  assert.equal(state.cropGrowthMilliseconds.rice, Math.round(base.cropGrowthMilliseconds.rice * 0.85));
+  assert.equal(state.cropGrowthMilliseconds.wheat, base.cropGrowthMilliseconds.wheat);
+  const planted = await store.execute(uid, {
+    action: 'plant', crop: 'rice', commandId: randomUUID(), expectedRevision: state.revision,
+  });
+  assert.equal(planted.ok, true, planted.code);
+  const { rows: [timer] } = await pool.query('SELECT planted_at, ready_at FROM starter_farms WHERE player_uid = $1', [uid]);
+  assert.equal(timer.ready_at - timer.planted_at, state.cropGrowthMilliseconds.rice);
+  await pool.query('DELETE FROM world_requests WHERE player_uid = $1', [uid]);
+  const afterDeletion = await store.load(uid);
+  assert.equal(afterDeletion.cropGrowthMilliseconds.rice, base.cropGrowthMilliseconds.rice);
+  assert.equal(Date.parse(afterDeletion.plot.readyAt), timer.ready_at.getTime());
+});
