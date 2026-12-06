@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { TerrainRegion } from './terrain-sources.js';
 
 type RankedFarm = { rank: number; publicId: string; name: string; harvests: number; isYou: boolean };
 type Leaderboard = {
@@ -59,8 +60,25 @@ function periodDates(period: Exclude<RankingPeriod, 'live'>, anchor: Date) {
   return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10) };
 }
 
+// Match the terrain selector's catalog order and boundary rules.
+function worldRegions(catalog: string) {
+  return `SELECT world.player_uid, selected.region_id FROM world_requests AS world
+    CROSS JOIN LATERAL (
+      SELECT region->>'id' AS region_id FROM jsonb_array_elements(${catalog}::jsonb)
+        WITH ORDINALITY AS catalog(region, position)
+      WHERE world.latitude BETWEEN (region->'bounds'->>'south')::float8 AND (region->'bounds'->>'north')::float8
+        AND world.longitude >= (region->'bounds'->>'west')::float8
+        AND world.longitude < (region->'bounds'->>'east')::float8
+      ORDER BY position LIMIT 1
+    ) AS selected WHERE world.status = 'ready'`;
+}
+
 export class LeaderboardStore {
-  constructor(private readonly pool: Pool, private readonly weights = equalWeights) {}
+  private readonly regionCatalog: string;
+
+  constructor(private readonly pool: Pool, private readonly weights = equalWeights, regions: TerrainRegion[] = []) {
+    this.regionCatalog = JSON.stringify(regions.map(({ id, bounds }) => ({ id, bounds })));
+  }
 
   async read(playerUid: string): Promise<Leaderboard> {
     const { rows: [board] } = await this.pool.query<{
@@ -103,25 +121,27 @@ export class LeaderboardStore {
          VALUES ((statement_timestamp() AT TIME ZONE 'UTC')::date, $1::integer[])
          ON CONFLICT (day) DO NOTHING RETURNING day, weights
        )
-       INSERT INTO farm_leaderboard_scores(day, category, player_uid, score)
-       SELECT publication.day, category.name, source.player_uid, category.score
+       INSERT INTO farm_leaderboard_scores(day, category, player_uid, score, region_id)
+       SELECT publication.day, category.name, source.player_uid, category.score, region.region_id
        FROM publication CROSS JOIN farm_empire_leaderboard_scores AS source
+       LEFT JOIN (${worldRegions('$2')}) AS region ON region.player_uid = source.player_uid
        CROSS JOIN LATERAL (VALUES
          ('empire', ${empireScore('publication.weights')}), ('wealth', wealth), ('farming', farming), ('livestock', livestock),
          ('industry', industry), ('city', city), ('sustainability', sustainability)
        ) AS category(name, score)
        WHERE category.score > 0
          AND NOT EXISTS (SELECT 1 FROM farm_leaderboard_exclusions WHERE player_uid = source.player_uid)`,
-      [this.weights],
+      [this.weights, this.regionCatalog],
     );
   }
 
-  async readEmpire(playerUid: string, category: EmpireCategory, period: RankingPeriod = 'live', anchor = new Date()) {
+  async readEmpire(playerUid: string, category: EmpireCategory, period: RankingPeriod = 'live', anchor = new Date(), regional = false) {
     const bounds = period === 'live' ? null : periodDates(period, anchor);
     const scores = bounds
-      ? `SELECT player_uid, score FROM farm_leaderboard_scores
+      ? `SELECT player_uid, score, region_id FROM farm_leaderboard_scores
          WHERE category = $3 AND day = (SELECT day FROM publication)`
-      : `SELECT player_uid, ${scoreColumns[category] ?? empireScore('weights.value')} AS score FROM farm_empire_leaderboard_scores`;
+      : `SELECT player_uid, ${scoreColumns[category] ?? empireScore('weights.value')} AS score, region_id
+         FROM farm_empire_leaderboard_scores LEFT JOIN regions USING (player_uid)`;
     const componentScores = bounds
       ? `SELECT component.category, COALESCE(published.score, 0) AS score, component.weight, component.position
          FROM publication CROSS JOIN unnest($6::text[], publication.weights) WITH ORDINALITY
@@ -133,16 +153,19 @@ export class LeaderboardStore {
          CROSS JOIN unnest($6::text[], ARRAY[farming, livestock, industry, city, sustainability], $2::integer[])
            WITH ORDINALITY AS component(category, score, weight, position)
          WHERE source.player_uid = $1`;
-    const { rows: [board] } = await this.pool.query<{ enabled: boolean; entries: RankedEmpire[]; your_rank: RankedEmpire | null; snapshot_day: string | null; breakdown: ScoreComponent[] | null }>(
+    const { rows: [board] } = await this.pool.query<{ enabled: boolean; entries: RankedEmpire[]; your_rank: RankedEmpire | null; snapshot_day: string | null; breakdown: ScoreComponent[] | null; region_id: string | null }>(
       `WITH publication AS (
          SELECT day, weights FROM farm_leaderboard_publications
          WHERE $3::text IS NOT NULL AND day >= $4::date AND day < $5::date ORDER BY day DESC LIMIT 1
+       ), regions AS (${worldRegions('$7')}), viewer AS (
+         SELECT region_id FROM regions WHERE player_uid = $1
        ), weights AS (SELECT $2::integer[] AS value), scores AS (
          SELECT selected.* FROM weights CROSS JOIN LATERAL (${scores}) AS selected
        ), ranked AS (
          SELECT scores.player_uid, public_id, score, rank() OVER (ORDER BY score DESC) AS rank
          FROM scores JOIN farm_leaderboard_preferences AS preference USING (player_uid)
-         WHERE score > 0 AND preference.enabled AND NOT EXISTS (
+         WHERE score > 0 AND preference.enabled
+           AND (NOT $8::boolean OR scores.region_id = (SELECT region_id FROM viewer)) AND NOT EXISTS (
            SELECT 1 FROM farm_leaderboard_exclusions WHERE player_uid = scores.player_uid)
        ), entries AS (
          SELECT player_uid, rank, public_id, jsonb_build_object(
@@ -155,13 +178,14 @@ export class LeaderboardStore {
            FROM (SELECT entry, rank, public_id FROM entries ORDER BY rank, public_id LIMIT 20) AS leaders), '[]'::jsonb) AS entries,
          (SELECT entry FROM entries WHERE player_uid = $1) AS your_rank,
          (SELECT day::text FROM publication) AS snapshot_day,
+         CASE WHEN $8 THEN (SELECT region_id FROM viewer) END AS region_id,
          CASE WHEN $3 = 'empire' AND EXISTS (SELECT 1 FROM entries WHERE player_uid = $1) THEN (
            SELECT jsonb_agg(jsonb_build_object('category', category, 'score', score, 'weight', weight) ORDER BY position)
            FROM (${componentScores}) AS component_scores
          ) END AS breakdown`,
-      [playerUid, this.weights, category, bounds?.from ?? null, bounds?.until ?? null, components],
+      [playerUid, this.weights, category, bounds?.from ?? null, bounds?.until ?? null, components, this.regionCatalog, regional],
     );
-    return { category, period, snapshotDay: board.snapshot_day, enabled: board.enabled,
+    return { category, period, scope: regional ? 'region' : 'global', regionId: board.region_id, snapshotDay: board.snapshot_day, enabled: board.enabled,
       entries: board.entries, yourRank: board.your_rank, breakdown: board.breakdown };
   }
 
@@ -208,10 +232,11 @@ export function startLeaderboardPublishing(store: LeaderboardStore, onError: (er
 
 export function registerLeaderboardRoutes(api: FastifyInstance, store: LeaderboardStore) {
   api.get('/leaderboard/harvests', (request) => store.read(request.playerUid));
-  api.get<{ Params: { category: EmpireCategory }; Querystring: { period?: RankingPeriod; date?: string } }>('/leaderboard/empires/:category', {
+  api.get<{ Params: { category: EmpireCategory }; Querystring: { period?: RankingPeriod; date?: string; scope?: 'global' | 'region' } }>('/leaderboard/empires/:category', {
     schema: { params: { type: 'object', required: ['category'],
       properties: { category: { type: 'string', enum: empireCategories } } },
       querystring: { type: 'object', additionalProperties: false, properties: {
+        scope: { type: 'string', enum: ['global', 'region'] },
         period: { type: 'string', enum: periods }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       } },
     },
@@ -219,7 +244,7 @@ export function registerLeaderboardRoutes(api: FastifyInstance, store: Leaderboa
     const anchor = request.query.date ? new Date(`${request.query.date}T00:00:00Z`) : new Date();
     if (!Number.isFinite(anchor.getTime()) || (request.query.date && anchor.toISOString().slice(0, 10) !== request.query.date))
       return reply.code(400).send({ code: 'invalid_ranking_date' });
-    return store.readEmpire(request.playerUid, request.params.category, request.query.period, anchor);
+    return store.readEmpire(request.playerUid, request.params.category, request.query.period, anchor, request.query.scope === 'region');
   });
   api.post<{ Body: { publicId: string; category: EmpireCategory | 'harvests' } }>('/leaderboard/reports', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['publicId', 'category'],

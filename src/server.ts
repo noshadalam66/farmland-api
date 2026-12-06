@@ -25,7 +25,8 @@ const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
 const services = pool && FIREBASE_PROJECT_ID ? {
   store: new FarmStore(pool, TERRAIN_ROOT),
-  leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS)),
+  leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS),
+    sources && 'regions' in sources ? sources.regions : []),
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,

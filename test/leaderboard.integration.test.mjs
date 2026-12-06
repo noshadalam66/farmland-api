@@ -22,6 +22,7 @@ test('harvest ranking uses committed actions and reveals only opted-in aliases',
   t.after(async () => {
     try {
       await app.close();
+      await pool.query('DELETE FROM world_requests WHERE player_uid = ANY($1)', [players]);
       await pool.query('DELETE FROM farm_leaderboard_preferences WHERE player_uid = ANY($1)', [players]);
       await pool.query('DELETE FROM starter_farms WHERE player_uid = ANY($1)', [players]);
     } finally {
@@ -95,13 +96,17 @@ test('empire boards rank current server assets without exposing opted-out farms'
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
   const players = [randomUUID(), randomUUID(), randomUUID()];
   const [first, second, hidden] = players;
-  const board = new LeaderboardStore(pool);
+  const board = new LeaderboardStore(pool, undefined, [
+    { id: 'west', bounds: { south: 20, north: 50, west: -125, east: -110 } },
+    { id: 'east', bounds: { south: 20, north: 50, west: -90, east: -65 } },
+  ]);
   const app = createApp({ store: new FarmStore(pool), leaderboard: board, verifyToken: async (uid) => ({ uid }) });
   t.after(async () => {
     try {
       await app.close();
       await pool.query(`DELETE FROM farm_leaderboard_publications
         WHERE day = (statement_timestamp() AT TIME ZONE 'UTC')::date OR day = '2025-03-03'`);
+      await pool.query('DELETE FROM world_requests WHERE player_uid = ANY($1)', [players]);
       await pool.query('DELETE FROM farm_leaderboard_preferences WHERE player_uid = ANY($1)', [players]);
       await pool.query('DELETE FROM starter_farms WHERE player_uid = ANY($1)', [players]);
     } finally {
@@ -109,6 +114,9 @@ test('empire boards rank current server assets without exposing opted-out farms'
     }
   });
   await pool.query('INSERT INTO starter_farms (player_uid, coins, wheat) VALUES ($1, 10, 10), ($2, 30, 0), ($3, 3000, 0)', players);
+  await pool.query(`INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2, status, artifact_id)
+    VALUES ($1, gen_random_uuid(), 35, -120, 1, 'ready', gen_random_uuid()),
+           ($2, gen_random_uuid(), 35, -75, 1, 'ready', gen_random_uuid())`, [first, second]);
   await board.setEnabled(first, true);
   await board.setEnabled(second, true);
   const read = (category, uid = first) => app.inject({
@@ -132,6 +140,10 @@ test('empire boards rank current server assets without exposing opted-out farms'
   const custom = new LeaderboardStore(pool, parseLeaderboardWeights('100,0,0,0,0'));
   assert.throws(() => parseLeaderboardWeights('80,0,0,0,0'));
   assert.equal((await custom.readEmpire(first, 'empire')).yourRank.score, (await custom.readEmpire(first, 'farming')).yourRank.score);
+  const regional = (await read('wealth?scope=region')).json();
+  assert.equal(regional.regionId, 'west');
+  assert.deepEqual(regional.entries.map((entry) => entry.score), [40]);
+  assert.deepEqual((await read('wealth?scope=region', hidden)).json().entries, []);
   await board.publishToday();
   for (const query of ['empire', 'empire?period=weekly']) {
     const result = (await read(query)).json();
@@ -141,6 +153,9 @@ test('empire boards rank current server assets without exposing opted-out farms'
       total + component.score * component.weight, 0) / 100), result.yourRank.score);
     assert.equal((await read(query, hidden)).json().breakdown, null);
   }
+  const historicalRegion = (await read('wealth?scope=region&period=weekly')).json();
+  assert.equal(historicalRegion.regionId, 'west');
+  assert.deepEqual(historicalRegion.entries.map((entry) => entry.score), [40]);
   await pool.query('UPDATE starter_farms SET coins = 100 WHERE player_uid = $1', [second]);
   await board.publishToday();
   assert.deepEqual((await read('wealth')).json().entries.map((entry) => entry.score), [100, 40]);
