@@ -24,7 +24,7 @@ type FarmServices = {
   profileStore?: ProfileStore;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
-  terrainStorage?: Pick<TerrainStorage, 'links'>;
+  terrainStorage?: Pick<TerrainStorage, 'links' | 'removeWorld'>;
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;

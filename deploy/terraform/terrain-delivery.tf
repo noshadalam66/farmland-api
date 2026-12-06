@@ -31,16 +31,10 @@ resource "google_storage_bucket" "terrain" {
 }
 
 resource "google_storage_bucket_iam_member" "terrain_runtime" {
-  for_each = {
-    for item in flatten([
-      for key in keys(local.terrain_delivery) : [
-        for role in ["roles/storage.objectCreator", "roles/storage.objectViewer"] : { key = key, role = role }
-      ]
-    ]) : "${item.key}/${item.role}" => item
-  }
-  bucket = google_storage_bucket.terrain[each.value.key].name
-  role   = each.value.role
-  member = "serviceAccount:${google_service_account.runtime.email}"
+  for_each = local.terrain_delivery
+  bucket   = google_storage_bucket.terrain[each.key].name
+  role     = "roles/storage.objectUser"
+  member   = "serviceAccount:${google_service_account.runtime.email}"
 }
 
 resource "google_service_account_iam_member" "terrain_signer" {

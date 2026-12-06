@@ -1,7 +1,7 @@
 import { createTerrainLinks } from '../dist/terrain-links.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -149,10 +149,19 @@ test('the terrain worker recovers an expired lease and serves the completed arti
   const playerUid = randomUUID();
   const otherUid = randomUUID();
   const store = new WorldStore(pool);
+  let failRemoteDeletion = true;
+  const remoteDeletions = [];
   const app = createApp({
     store: new FarmStore(pool),
     worldStore: store,
     terrainRoot,
+    terrainStorage: {
+      links: async () => null,
+      removeWorld: async (id) => {
+        if (failRemoteDeletion) throw new Error('Storage unavailable');
+        remoteDeletions.push(id);
+      },
+    },
     verifyToken: async (uid) => ({ uid }),
   });
   t.after(async () => {
@@ -200,6 +209,31 @@ test('the terrain worker recovers an expired lease and serves the completed arti
   assert.equal(water.statusCode, 200);
   assert.deepEqual(water.rawPayload, Buffer.alloc(33 * 33, 1));
   assert.equal((await get(otherUid, '/v1/world/terrain/water-0-0.u8')).statusCode, 404);
+
+  const { worldId } = (await get(playerUid, '/v1/world')).json();
+  const remove = (uid, id = worldId) => app.inject({
+    method: 'POST', url: '/v1/world/delete',
+    headers: { authorization: `Bearer ${uid}` }, payload: { worldId: id },
+  });
+  await pool.query("INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, '0-0')", [worldId]);
+  assert.equal((await remove(otherUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).json().status, 'ready');
+  assert.equal((await remove(playerUid)).statusCode, 503);
+  assert.equal((await get(playerUid, '/v1/world/terrain/manifest.json')).statusCode, 200);
+  failRemoteDeletion = false;
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).statusCode, 404);
+  assert.equal((await get(playerUid, '/v1/world/terrain/manifest.json')).statusCode, 404);
+  assert.deepEqual(remoteDeletions, [worldId]);
+  assert.equal((await pool.query('SELECT 1 FROM farm_world_parcels WHERE world_id = $1', [worldId])).rowCount, 0);
+  await assert.rejects(readdir(join(terrainRoot, worldId)), { code: 'ENOENT' });
+  const next = await store.queue(playerUid, { requestId: randomUUID(), latitude: 0, longitude: 0, areaKm2: 1 });
+  assert.equal(next.created, true);
+  assert.equal((await remove(playerUid, next.world.worldId)).statusCode, 409);
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).json().worldId, next.world.worldId);
+  await store.cancel(playerUid, next.world.requestId);
 
   await store.queue(otherUid, { requestId: randomUUID(), latitude: 0, longitude: 0, areaKm2: 1 });
   assert.equal(await processTerrainJob(pool, { ...config, exporter: join(directory, 'missing.mjs') }), 'failed');

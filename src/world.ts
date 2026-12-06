@@ -1,3 +1,5 @@
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { TerrainStorage } from './terrain-storage.js';
 import { loadWorldParcels } from './world-parcels.js';
 import { sendTerrainFile, terrainLinkSeconds, type TerrainLinks } from './terrain-links.js';
@@ -79,6 +81,30 @@ export class WorldStore {
     return world ?? await this.load(playerUid);
   }
 
+  async removeReadyWorld(playerUid: string, worldId: string, removeAssets: () => Promise<void>) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [world] } = await client.query<{ world_id: string; status: WorldRequest['status'] }>(
+        'SELECT world_id, status FROM world_requests WHERE player_uid = $1 FOR UPDATE', [playerUid]);
+      if (world?.world_id === worldId) {
+        if (world.status !== 'ready') {
+          await client.query('ROLLBACK');
+          return false;
+        }
+        await removeAssets();
+        await client.query('DELETE FROM world_requests WHERE player_uid = $1 AND world_id = $2', [playerUid, worldId]);
+      }
+      await client.query('COMMIT');
+      return true;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async replaceFailed(playerUid: string, selection: WorldSelection, failedRequestId: string) {
     const { rows: [world] } = await this.pool.query<WorldRequest>(
       `UPDATE world_requests
@@ -107,7 +133,7 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links'>) {
+export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links' | 'removeWorld'>) {
   if (preview) {
     api.post<{ Body: PreviewArea }>('/world/preview', {
       schema: { body: {
@@ -185,6 +211,26 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
     if (world.requestId === request.body.requestId.toLowerCase() && world.failureCode === 'terrain_cancelled')
       return world;
     return reply.code(409).send({ code: 'world_cannot_cancel', world });
+  });
+
+  api.post<{ Body: { worldId: string } }>('/world/delete', {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['worldId'],
+      properties: { worldId: selectionSchema.properties.requestId },
+    } },
+  }, async (request, reply) => {
+    const worldId = request.body.worldId.toLowerCase();
+    try {
+      const removed = await store.removeReadyWorld(request.playerUid, worldId, async () => {
+        await storage?.removeWorld(worldId);
+        if (terrainRoot) await rm(join(terrainRoot, worldId), { recursive: true, force: true });
+      });
+      if (removed) return reply.code(204).send();
+      return reply.code(409).send({ code: 'world_not_ready_to_delete' });
+    } catch (error) {
+      request.log.error({ err: error, worldId }, 'World deletion failed');
+      return reply.code(503).send({ code: 'world_deletion_unavailable' });
+    }
   });
 
   api.post<{ Body: WorldSubmission }>('/world', {
