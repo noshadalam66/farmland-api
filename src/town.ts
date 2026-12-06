@@ -68,7 +68,7 @@ export function cityBudgetPeriod(now: Date): string {
 
 export function cityOperatingBudget(buildings: TownBuilding[], now: Date, paid: boolean) {
   const cost = buildings.reduce((total, building) => building.site
-    ? total + Math.max(1, Math.floor(catalog[building.kind].price / 15)) : total, 0);
+    ? total + Math.max(1, Math.floor(catalog[building.kind].price / 15)) * (building.tier ?? 1) : total, 0);
   return { period: cityBudgetPeriod(now), cost, paid, due: paid ? 0 : cost };
 }
 
@@ -79,10 +79,10 @@ export function cityBudgetPaidExpression(day: string) {
 
 const residentIntervalSeconds = 60;
 
-export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string; moveInAt?: string | null; site?: string | null };
-export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_clinic' | 'town_requires_utilities' | 'town_building_limit' | 'town_requires_building' | 'town_requires_residents' | 'town_site_required' | 'town_site_invalid' | 'town_site_occupied' | 'town_site_disconnected' | 'city_budget_already_paid' | 'city_budget_empty';
+export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string; tier?: number; upgradePrice?: number; moveInAt?: string | null; site?: string | null };
+export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_clinic' | 'town_requires_utilities' | 'town_building_limit' | 'town_requires_building' | 'town_requires_residents' | 'town_site_required' | 'town_site_invalid' | 'town_site_occupied' | 'town_site_disconnected' | 'city_budget_already_paid' | 'city_budget_empty' | 'town_service_not_found' | 'town_service_max_tier';
 
-const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind, 'site', site_code,
+const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind, 'site', site_code, 'tier', tier,
   'builtAt', to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) || CASE WHEN kind IN ('rowhouse', 'apartment') THEN jsonb_build_object(
     'moveInAt', to_char(move_in_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ELSE '{}'::jsonb END`;
@@ -109,7 +109,7 @@ export function townState(buildings: TownBuilding[], now: Date, paid = false) {
       capacities.water += 16;
       capacities.power += 16;
     }
-    if (service && capacity) capacities[service] += capacity;
+    if (service && capacity) capacities[service] += capacity + (building.tier === 2 ? Math.ceil(capacity / 2) : 0);
     housingCapacity += housing;
     if (building.kind === 'cottage' || building.kind === 'rowhouse' || building.kind === 'apartment') {
       if (building.moveInAt === null) {
@@ -144,7 +144,7 @@ export function townState(buildings: TownBuilding[], now: Date, paid = false) {
   const cityHousing = buildings.filter((entry) => entry.kind === 'apartment').length * catalog.apartment.housing;
   const missingCityServices = (['jobs', 'education', 'health', 'safety'] as const)
     .filter((service) => waitingApartments.length > 0 && capacities[service] < cityHousing);
-  return { buildings, sites: citySites(buildings), budget: cityOperatingBudget(buildings, now, paid),
+  return { buildings: buildings.map((building) => ({ ...building, upgradePrice: serviceUpgradePrice(building) })), sites: citySites(buildings), budget: cityOperatingBudget(buildings, now, paid),
     waitingForCityBudget: !paid && waitingApartments.some((building) => Boolean(building.site)), missingCityServices, housingCapacity, residents, residentIntervalSeconds, catalog, capacities, served, wellbeing,
     cohorts, waitingHousingCapacity, missingMoveInServices,
     utilityHousingCapacity: utilityHousingCapacity(capacities),
@@ -174,6 +174,17 @@ export function constructionPrice(kind: BuildingKind, town: ReturnType<typeof to
   if (requiresUtilities && town.housingCapacity + option.housing > town.utilityHousingCapacity)
     return 'town_requires_utilities';
   return option.price;
+}
+
+export function serviceUpgradePrice(building: TownBuilding) {
+  const service = catalog[building.kind].service;
+  return (service === 'health' || service === 'education') && (building.tier ?? 1) < 2
+    ? Math.ceil(catalog[building.kind].price * 0.75) : undefined;
+}
+
+export async function upgradeTownService(client: PoolClient, playerUid: string, buildingId: string) {
+  await client.query('UPDATE farm_town_buildings SET tier = 2 WHERE player_uid = $1 AND building_id = $2',
+    [playerUid, buildingId]);
 }
 
 export async function constructBuilding(client: PoolClient, playerUid: string, kind: BuildingKind, now: Date, site?: string) {

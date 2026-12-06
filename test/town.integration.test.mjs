@@ -315,4 +315,16 @@ test('city apartments wait for staffing, safety and utilities before residents a
   assert.equal(reopened.town.cohorts.apartment, 2);
   assert.equal(reopened.town.residents, 11);
   assert.equal(reopened.town.budget.paid, true);
+  const school = reopened.town.buildings.find((building) => building.kind === 'school');
+  const upgrade = { ...action('upgrade_town_service', reopened.revision), townBuildingId: school.buildingId };
+  const result = await store.execute(uid, upgrade);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.state.wallet.coins, reopened.wallet.coins - school.upgradePrice);
+  assert.equal(result.state.town.capacities.education, reopened.town.capacities.education + 3);
+  assert.equal(result.state.town.buildings.find((building) => building.buildingId === school.buildingId).tier, 2);
+  assert.deepEqual(await store.execute(uid, upgrade), result);
+  assert.equal((await store.execute(uid, { ...upgrade, townBuildingId: randomUUID() })).code, 'command_id_reused');
+  assert.equal((await store.execute(uid, { ...upgrade, commandId: randomUUID(), expectedRevision: result.state.revision })).code,
+    'town_service_max_tier');
+  assert.deepEqual((await store.load(uid)).town.buildings, result.state.town.buildings);
 });
