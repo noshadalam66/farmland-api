@@ -123,7 +123,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
+  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -621,10 +621,11 @@ export class FarmStore {
       }
       case 'buy_world_parcel': {
         const land = expansion && this.terrainRoot
-          ? await loadWorldParcels(client, this.terrainRoot, playerUid) : null;
+          ? await loadWorldParcels(client, this.terrainRoot, playerUid, true) : null;
         const parcel = land?.parcels.find((entry) => entry.code === command.parcelCode);
         if (!land || !parcel?.eligible) return { ok: false, code: 'world_parcel_unavailable', state };
         if (parcel.owned) return { ok: false, code: 'parcel_already_owned', state };
+        if (!parcel.available) return { ok: false, code: 'world_parcel_disconnected', state };
         if (farm.coins < parcel.price) return { ok: false, code: 'insufficient_coins', state };
         await client.query('INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, $2)',
           [land.worldId, parcel.code]);

@@ -480,7 +480,7 @@ test('a selected world serves real terrain to a second session of the same accou
   } else {
     assert.ok(land.parcels.every(({ soil }) => soil === undefined));
   }
-  const available = land.parcels.find((parcel) => parcel.eligible);
+  const available = land.parcels.find((parcel) => parcel.available);
   assert.ok(available, 'Pilot world should have a dry expansion parcel.');
   const command = (revision, action, parcelCode) =>
     ({ expectedRevision: revision, commandId: randomUUID(), action, ...(parcelCode ? { parcelCode } : {}) });
@@ -494,6 +494,11 @@ test('a selected world serves real terrain to a second session of the same accou
   const blocked = land.parcels.find((parcel) => !parcel.eligible);
   assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', blocked.code))).json().code,
     'world_parcel_unavailable');
+  const disconnected = land.parcels.find((parcel) => parcel.eligible && !parcel.available);
+  if (disconnected) {
+    assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', disconnected.code))).json().code,
+      'world_parcel_disconnected');
+  }
   const purchase = command(expansion.revision, 'buy_world_parcel', available.code);
   const attempts = await Promise.all([submit(purchase), submit(purchase, 'second-session')]);
   assert.ok(attempts.every((reply) => reply.statusCode === 200));
@@ -501,6 +506,12 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal(attempts[0].json().wallet.coins, expansion.wallet.coins - available.price);
   assert.equal((await submit({ ...purchase, parcelCode: blocked.code })).json().code, 'command_id_reused');
   const owned = (await get('/v1/world/parcels', 'second-session')).json();
-  assert.equal(owned.parcels.find((parcel) => parcel.code === available.code).owned, true);
+  const acquired = owned.parcels.find((parcel) => parcel.code === available.code);
+  assert.equal(acquired.owned, true);
+  assert.equal(acquired.available, false);
+  const [x, y] = available.code.split('-').map(Number);
+  const adjacent = new Set([`${x - 1}-${y}`, `${x + 1}-${y}`, `${x}-${y - 1}`, `${x}-${y + 1}`]);
+  assert.ok(owned.parcels.filter((parcel) => parcel.eligible && !parcel.owned && adjacent.has(parcel.code))
+    .every((parcel) => parcel.available));
 
 });
