@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+assert.ok(process.env.FARM_API_ORIGIN, 'Set FARM_API_ORIGIN.');
 const origin = new URL(process.env.FARM_API_ORIGIN);
 assert.ok(origin.protocol === 'https:' ||
   (origin.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(origin.hostname)));
@@ -9,10 +10,19 @@ assert.equal(origin.origin, process.env.FARM_API_ORIGIN, 'Supply an API origin w
 const sessions = ['WEB', 'ANDROID', 'IOS'].map((platform) => {
   const token = process.env[`FARMLAND_${platform}_ID_TOKEN`];
   assert.ok(token, `Set FARMLAND_${platform}_ID_TOKEN.`);
-  return { platform, token };
+  let identity;
+  try {
+    identity = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+  } catch {
+    assert.fail(`${platform} must supply a Firebase ID token.`);
+  }
+  assert.ok(identity.sub && identity.aud, `${platform} token is missing Firebase identity claims.`);
+  return { platform, token, identity };
 });
 assert.equal(new Set(sessions.map(({ token }) => token)).size, sessions.length,
   'Use independently issued session tokens.');
+assert.ok(sessions.every(({ identity }) => identity.sub === sessions[0].identity.sub &&
+  identity.aud === sessions[0].identity.aud), 'Use the same Firebase account and project on all platforms.');
 
 async function get(session, path, browser = false) {
   const webOrigin = process.env.WEB_ORIGIN;
@@ -28,15 +38,16 @@ async function get(session, path, browser = false) {
 
 async function snapshot(session) {
   const browser = session.platform === 'WEB' && Boolean(process.env.WEB_ORIGIN);
-  const [farm, world, manifest] = await Promise.all(
-    ['/v1/farm', '/v1/world', '/v1/world/terrain/manifest.json']
+  const [farm, world, manifest, profile, parcels] = await Promise.all(
+    ['/v1/farm', '/v1/world', '/v1/world/terrain/manifest.json', '/v1/profile', '/v1/world/parcels']
       .map(async (path) => (await get(session, path, browser)).json()),
   );
   assert.equal(world.status, 'ready', 'A generated world is required.');
   assert.ok(farm.plot || farm.expansion?.plot || farm.mill?.readyAt || farm.bakery?.readyAt ||
-    farm.livestock?.breeding || farm.livestock?.animals?.some((animal) => animal.productReadyAt),
+    farm.livestock?.breeding || farm.industry?.batches?.some((batch) => batch.readyAt) || farm.livestock?.animals?.some((animal) => animal.productReadyAt),
   'Prepare at least one saved timer.');
   assert.equal(manifest.chunks.length, world.areaKm2);
+  assert.equal(parcels.worldId, world.worldId);
   const tiles = {};
   for (const tile of manifest.chunks) {
     const { x, y } = tile;
@@ -53,11 +64,36 @@ async function snapshot(session) {
       tiles[name] = digest;
     }
   }
-  const { revision, inventory, wallet, plot, starterParcel, expansion, livestock, mill, bakery } = farm;
-  return { world, manifest, tiles, farm: { revision, inventory, wallet, plot, starterParcel, expansion, livestock, mill, bakery } };
+  const { revision, inventory, wallet, plot, starterParcel, expansion, livestock, mill, bakery, industry, town } = farm;
+  // Crop condition and town projections can change between reads without a write.
+  const stablePlot = (field) => {
+    if (!field) return field;
+    const { condition, expectedYield, ...persisted } = field;
+    return persisted;
+  };
+  return { world, manifest, tiles, profile, parcels, farm: {
+    revision, inventory, wallet, plot: stablePlot(plot), starterParcel,
+    expansion: expansion ? { ...expansion, plot: stablePlot(expansion.plot) } : expansion,
+    livestock, mill, bakery, industry, buildings: town?.buildings,
+  } };
+}
+
+const ready = await fetch(origin.origin + '/readyz', { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+assert.equal(ready.status, 200, 'The staging API is not ready.');
+if (origin.protocol === 'https:') assert.ok(process.env.WEB_ORIGIN, 'Set WEB_ORIGIN to exercise browser CORS.');
+if (process.env.WEB_ORIGIN) {
+  const web = new URL(process.env.WEB_ORIGIN);
+  assert.equal(web.origin, process.env.WEB_ORIGIN, 'Supply a Web origin without a path.');
+  const preflight = await fetch(origin.origin + '/v1/farm/commands', {
+    method: 'OPTIONS', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { origin: web.origin, 'access-control-request-method': 'POST',
+      'access-control-request-headers': 'authorization,content-type' },
+  });
+  assert.equal(preflight.status, 204, 'Web command CORS preflight failed.');
+  assert.equal(preflight.headers.get('access-control-allow-origin'), web.origin);
 }
 
 const [web, android, ios] = await Promise.all(sessions.map(snapshot));
 assert.deepEqual(android, web, 'Android and Web session state diverged.');
 assert.deepEqual(ios, web, 'iOS and Web session state diverged.');
-console.log('Three authenticated sessions returned matching world, terrain, inventory, wallet, and timers.');
+console.log('Three authenticated sessions returned matching profile, world, terrain, parcels, inventory, wallet, buildings, and timers.');

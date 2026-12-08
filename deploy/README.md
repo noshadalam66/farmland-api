@@ -53,6 +53,22 @@ east edge is excluded. The selected elevation dataset must cover the full
 requested square. Restart the API and worker together after publishing catalog
 changes and allow queued terrain jobs to finish before changing their coverage.
 
+## Phase 18 staging acceptance
+
+1. Apply the database revision pinned by the API integration workflow to staging.
+2. Deploy the matching API and terrain worker. Configure the test Firebase project,
+   providers, authorized Web and API domains, and native provider handoff.
+3. Build Android and iOS with release signing and host WebGL on HTTPS. Record the
+   client, API and database commit IDs used for the run.
+4. On the three installed clients, sign in separately to the same staging account.
+   Generate terrain, acquire a parcel, plant a crop or queue a factory batch, and
+   verify the saved state after reopening each client.
+5. Run the session comparison below. Keep the farm idle during the comparison
+   and avoid a stock expiry or UTC rollover while capturing evidence.
+6. Test live Google and Apple sign-in, background and resume, network interruption
+   and retry, plus completed-world and account deletion on disposable accounts.
+   Record the platform, build, provider, result and date for each check.
+
 ## Phase 8 acceptance and restore drill
 
 Use the release builds with the same API and Firebase project. Prepare one
