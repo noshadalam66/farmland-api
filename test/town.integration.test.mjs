@@ -136,6 +136,22 @@ test('town buildings charge once and residents arrive from server time', async (
     assert.equal(state.wallet.coins, next.wallet.coins + demandReward(reward));
     next = state;
   }
+  const cancel = { ...order, action: 'cancel_town_order', orderKey: 'retail_yogurt',
+    commandId: randomUUID(), expectedRevision: next.revision };
+  const cancelledResponse = await send(cancel);
+  assert.equal(cancelledResponse.statusCode, 200, cancelledResponse.body);
+  const cancelled = cancelledResponse.json();
+  assert.deepEqual(cancelled.wallet, next.wallet);
+  assert.deepEqual(cancelled.inventory, next.inventory);
+  assert.equal(cancelled.revision, next.revision + 1);
+  assert.deepEqual((await send(cancel, 'second')).json(), cancelled);
+  const offers = (await load('second')).json().townOrders.offers;
+  assert.equal(offers.find((offer) => offer.key === cancel.orderKey).cancelled, true);
+  assert.equal((await send({ ...cancel, action: 'fulfil_town_order', commandId: randomUUID(),
+    expectedRevision: cancelled.revision })).json().code, 'town_order_cancelled');
+  assert.equal((await send({ ...cancel, orderKey: order.orderKey, commandId: randomUUID(),
+    expectedRevision: cancelled.revision })).json().code, 'town_order_fulfilled');
+
   const orderCredits = await pool.query(
     "SELECT coin_delta FROM farm_wallet_entries WHERE player_uid = $1 AND reason = 'town_order' ORDER BY coin_delta", [uid],
   );
@@ -299,4 +315,30 @@ test('city apartments wait for staffing, safety and utilities before residents a
   assert.equal(reopened.town.cohorts.apartment, 2);
   assert.equal(reopened.town.residents, 11);
   assert.equal(reopened.town.budget.paid, true);
+  const school = reopened.town.buildings.find((building) => building.kind === 'school');
+  const upgrade = { ...action('upgrade_town_service', reopened.revision), townBuildingId: school.buildingId };
+  const result = await store.execute(uid, upgrade);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.state.wallet.coins, reopened.wallet.coins - school.upgradePrice);
+  assert.equal(result.state.town.capacities.education, reopened.town.capacities.education + 3);
+  assert.equal(result.state.town.buildings.find((building) => building.buildingId === school.buildingId).tier, 2);
+  assert.deepEqual(await store.execute(uid, upgrade), result);
+  assert.equal((await store.execute(uid, { ...upgrade, townBuildingId: randomUUID() })).code, 'command_id_reused');
+  assert.equal((await store.execute(uid, { ...upgrade, commandId: randomUUID(), expectedRevision: result.state.revision })).code,
+    'town_service_max_tier');
+  assert.deepEqual((await store.load(uid)).town.buildings, result.state.town.buildings);
+  const assign = { ...action('assign_town_staff', result.state.revision), townBuildingId: school.buildingId };
+  const assigned = await store.execute(uid, assign);
+  assert.equal(assigned.ok, true, JSON.stringify(assigned));
+  assert.deepEqual(await store.execute(uid, assign), assigned);
+  assert.equal(assigned.state.town.availableStaff, result.state.town.availableStaff - 1);
+  assert.equal(assigned.state.town.capacities.education, result.state.town.capacities.education + 2);
+  const afterReload = await store.load(uid);
+  assert.equal(afterReload.town.buildings.find((entry) => entry.buildingId === school.buildingId).assignedStaff, 1);
+  const released = await store.execute(uid, {
+    ...action('release_town_staff', afterReload.revision), townBuildingId: school.buildingId,
+  });
+  assert.equal(released.ok, true, JSON.stringify(released));
+  assert.equal(released.state.town.availableStaff, result.state.town.availableStaff);
+  assert.equal(released.state.town.capacities.education, result.state.town.capacities.education);
 });

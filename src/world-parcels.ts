@@ -22,11 +22,12 @@ type Parcel = {
   };
 };
 
-export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: string, playerUid: string) {
+export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: string, playerUid: string, lockWorld = false) {
   const { rows: [world] } = await db.query<{ world_id: string; artifact_id: string; owned: string[] }>(
     `SELECT world_id, artifact_id, ARRAY(
        SELECT parcel_code FROM farm_world_parcels WHERE world_id = world.world_id
-     ) AS owned FROM world_requests AS world WHERE player_uid = $1 AND status = 'ready'`,
+     ) AS owned FROM world_requests AS world WHERE player_uid = $1 AND status = 'ready'
+     ${lockWorld ? 'FOR UPDATE OF world' : ''}`,
     [playerUid],
   );
   if (!world) return null;
@@ -38,10 +39,25 @@ export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: strin
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
+  const parcels = manifest.parcels ?? [];
+  const ownedCodes = new Set(world.owned);
+  const connectedCodes = new Set(parcels.filter((parcel) => parcel.reserved || ownedCodes.has(parcel.code))
+    .map((parcel) => parcel.code));
+  const bordersOwnedLand = (code: string) => {
+    const [x, y] = code.split('-').map(Number);
+    return connectedCodes.has(`${x - 1}-${y}`) || connectedCodes.has(`${x + 1}-${y}`) ||
+      connectedCodes.has(`${x}-${y - 1}`) || connectedCodes.has(`${x}-${y + 1}`);
+  };
+  // Allow a new foothold if water or steep terrain cuts off every neighboring parcel.
+  const hasFrontier = parcels.some((parcel) => parcel.eligible && !ownedCodes.has(parcel.code) && bordersOwnedLand(parcel.code));
   return {
     worldId: world.world_id,
-    parcels: (manifest.parcels ?? []).map((parcel) => ({
-      ...parcel, owned: world.owned.includes(parcel.code), price: worldParcelPrice,
-    })),
+    parcels: parcels.map((parcel) => {
+      const owned = ownedCodes.has(parcel.code);
+      return {
+        ...parcel, owned, price: worldParcelPrice,
+        available: parcel.eligible && !owned && (!hasFrontier || bordersOwnedLand(parcel.code)),
+      };
+    }),
   };
 }

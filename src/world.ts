@@ -1,3 +1,6 @@
+import { boundarySchema, validPolygon } from './world-boundary.js';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { TerrainStorage } from './terrain-storage.js';
 import { loadWorldParcels } from './world-parcels.js';
 import { sendTerrainFile, terrainLinkSeconds, type TerrainLinks } from './terrain-links.js';
@@ -32,15 +35,23 @@ const selectionSchema = {
     requestId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     replaceFailedRequestId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     ...areaProperties,
+    boundary: boundarySchema,
   },
 } as const;
 
 function validBoundary(area: PreviewArea) {
-  return area.sideMeters === undefined || Math.ceil(area.sideMeters / 1000) ** 2 === area.areaKm2;
+  if (area.sideMeters === undefined) return area.boundary === undefined;
+  return Math.ceil(area.sideMeters / 1000) ** 2 === area.areaKm2 &&
+    (area.boundary === undefined || validPolygon(area.boundary, area.sideMeters));
 }
 
 const worldColumns = `world_id AS "worldId", request_id AS "requestId",
-  latitude, longitude, area_km2 AS "areaKm2", side_meters AS "sideMeters", status, created_at AS "createdAt", failure_code AS "failureCode"`;
+  latitude, longitude, area_km2 AS "areaKm2", side_meters AS "sideMeters", status, boundary, created_at AS "createdAt", failure_code AS "failureCode"`;
+
+export async function removeWorldTerrain(worldId: string, terrainRoot?: string, storage?: Pick<TerrainStorage, 'removeWorld'>) {
+  await storage?.removeWorld(worldId);
+  if (terrainRoot) await rm(join(terrainRoot, worldId), { recursive: true, force: true });
+}
 
 export class WorldStore {
   constructor(private readonly pool: Pool) {}
@@ -79,14 +90,38 @@ export class WorldStore {
     return world ?? await this.load(playerUid);
   }
 
+  async removeReadyWorld(playerUid: string, worldId: string, removeAssets: () => Promise<void>) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [world] } = await client.query<{ world_id: string; status: WorldRequest['status'] }>(
+        'SELECT world_id, status FROM world_requests WHERE player_uid = $1 FOR UPDATE', [playerUid]);
+      if (world?.world_id === worldId) {
+        if (world.status !== 'ready') {
+          await client.query('ROLLBACK');
+          return false;
+        }
+        await removeAssets();
+        await client.query('DELETE FROM world_requests WHERE player_uid = $1 AND world_id = $2', [playerUid, worldId]);
+      }
+      await client.query('COMMIT');
+      return true;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async replaceFailed(playerUid: string, selection: WorldSelection, failedRequestId: string) {
     const { rows: [world] } = await this.pool.query<WorldRequest>(
       `UPDATE world_requests
-       SET request_id = $2, latitude = $3, longitude = $4, area_km2 = $5, side_meters = $6,
+       SET request_id = $2, latitude = $3, longitude = $4, area_km2 = $5, side_meters = $6, boundary = $8::jsonb,
            status = 'queued', failure_code = NULL, created_at = statement_timestamp()
        WHERE player_uid = $1 AND request_id = $7 AND status = 'failed' AND request_id <> $2
        RETURNING ${worldColumns}`,
-      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null, failedRequestId],
+      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null, failedRequestId, selection.boundary ? JSON.stringify(selection.boundary) : null],
     );
     if (world) return { created: true, world };
     return { created: false, world: await this.load(playerUid) };
@@ -94,11 +129,11 @@ export class WorldStore {
 
   async queue(playerUid: string, selection: WorldSelection) {
     const { rows: [created] } = await this.pool.query<WorldRequest>(
-      `INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2, side_meters)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO world_requests (player_uid, request_id, latitude, longitude, area_km2, side_meters, boundary)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
        ON CONFLICT (player_uid) DO NOTHING
        RETURNING ${worldColumns}`,
-      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null],
+      [playerUid, selection.requestId, selection.latitude, selection.longitude, selection.areaKm2, selection.sideMeters ?? null, selection.boundary ? JSON.stringify(selection.boundary) : null],
     );
     if (created) return { created: true, world: created };
 
@@ -107,12 +142,12 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links'>) {
+export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links' | 'removeWorld'>) {
   if (preview) {
     api.post<{ Body: PreviewArea }>('/world/preview', {
       schema: { body: {
         type: 'object', additionalProperties: false,
-        required: ['latitude', 'longitude', 'areaKm2'], properties: areaProperties,
+        required: ['latitude', 'longitude', 'areaKm2'], properties: { ...areaProperties, boundary: boundarySchema },
       } },
     }, async (request, reply) => {
       if (!validBoundary(request.body)) return reply.code(400).send({ code: 'invalid_world_boundary' });
@@ -187,6 +222,23 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
     return reply.code(409).send({ code: 'world_cannot_cancel', world });
   });
 
+  api.post<{ Body: { worldId: string } }>('/world/delete', {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['worldId'],
+      properties: { worldId: selectionSchema.properties.requestId },
+    } },
+  }, async (request, reply) => {
+    const worldId = request.body.worldId.toLowerCase();
+    try {
+      const removed = await store.removeReadyWorld(request.playerUid, worldId, () => removeWorldTerrain(worldId, terrainRoot, storage));
+      if (removed) return reply.code(204).send();
+      return reply.code(409).send({ code: 'world_not_ready_to_delete' });
+    } catch (error) {
+      request.log.error({ err: error, worldId }, 'World deletion failed');
+      return reply.code(503).send({ code: 'world_deletion_unavailable' });
+    }
+  });
+
   api.post<{ Body: WorldSubmission }>('/world', {
     schema: { body: selectionSchema },
   }, async (request, reply) => {
@@ -202,7 +254,8 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, ter
       return reply.code(409).send({ code: 'world_already_exists', world });
     }
     if (world.latitude !== selection.latitude || world.longitude !== selection.longitude ||
-        world.areaKm2 !== selection.areaKm2 || world.sideMeters !== (selection.sideMeters ?? null)) {
+        world.areaKm2 !== selection.areaKm2 || world.sideMeters !== (selection.sideMeters ?? null) ||
+        JSON.stringify(world.boundary ?? null) !== JSON.stringify(selection.boundary?.map(({ east, north }) => ({ east, north })) ?? null)) {
       return reply.code(409).send({ code: 'request_id_reused', world });
     }
     return world;

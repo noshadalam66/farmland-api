@@ -1,6 +1,8 @@
 export const townOrderKeys = ['wheat_supply', 'flour_supply', 'milk_supply', 'bread_supply', 'retail_yogurt', 'wholesale_rice', 'export_clothing'] as const;
 export type TownOrderKey = typeof townOrderKeys[number];
 
+export type TownOrderOutcome = TownOrderKey | `cancelled:${TownOrderKey}`;
+
 type Demand = { residents: number; served?: { jobs: number }; wellbeing?: number; buildings?: { kind: string }[] };
 type Channel = 'retail' | 'wholesale' | 'export';
 type Offer = {
@@ -20,12 +22,12 @@ const offers = {
 
 export const utcOrderDate = (now: Date) => now.toISOString().slice(0, 10);
 
-export function fulfilledOrdersExpression(date: 'statement_timestamp' | 'parameter') {
+export function orderOutcomesExpression(date: 'statement_timestamp' | 'parameter') {
   const day = date === 'statement_timestamp' ? "(statement_timestamp() AT TIME ZONE 'UTC')::date" : '$2::date';
   return `COALESCE((
-    SELECT jsonb_agg(town_order_key)
+    SELECT jsonb_agg(CASE WHEN action = 'cancel_town_order' THEN 'cancelled:' || town_order_key ELSE town_order_key END)
     FROM starter_farm_commands
-    WHERE player_uid = player.uid AND action = 'fulfil_town_order' AND town_order_date = ${day}
+    WHERE player_uid = player.uid AND action IN ('fulfil_town_order', 'cancel_town_order') AND town_order_date = ${day}
   ), '[]'::jsonb)`;
 }
 
@@ -44,25 +46,34 @@ function dailyOffer(key: TownOrderKey, now: Date, town: Demand) {
 
 }
 
-export function orderState(now: Date, town: Demand, fulfilled: TownOrderKey[]) {
+export function orderState(now: Date, town: Demand, outcomes: TownOrderOutcome[]) {
   return {
     date: utcOrderDate(now),
     offers: townOrderKeys.map((key) => ({
       key,
       ...dailyOffer(key, now, town),
-      fulfilled: fulfilled.includes(key),
+      fulfilled: outcomes.includes(key),
+      cancelled: outcomes.includes(`cancelled:${key}`),
     })),
   };
 }
 
-export type TownOrderError = 'town_order_expired' | 'town_order_locked' | 'town_order_fulfilled' | 'town_order_stock';
+export type TownOrderError = 'town_order_expired' | 'town_order_locked' | 'town_order_fulfilled' | 'town_order_cancelled' | 'town_order_stock';
 
-export function planTownOrder(key: TownOrderKey, date: string, now: Date, town: Demand,
-  fulfilled: TownOrderKey[], inventory: Record<string, number>, factoryStock: Record<string, number>) {
+export function openTownOrder(key: TownOrderKey, date: string, now: Date, town: Demand,
+  outcomes: TownOrderOutcome[]) {
   if (date !== utcOrderDate(now)) return 'town_order_expired';
   const offer = dailyOffer(key, now, town);
   if (!offer.unlocked) return 'town_order_locked';
-  if (fulfilled.includes(key)) return 'town_order_fulfilled';
+  if (outcomes.includes(key)) return 'town_order_fulfilled';
+  if (outcomes.includes(`cancelled:${key}`)) return 'town_order_cancelled';
+  return offer;
+}
+
+export function planTownOrder(key: TownOrderKey, date: string, now: Date, town: Demand,
+  outcomes: TownOrderOutcome[], inventory: Record<string, number>, factoryStock: Record<string, number>) {
+  const offer = openTownOrder(key, date, now, town, outcomes);
+  if (typeof offer === 'string') return offer;
   if (((offer.source === 'factory' ? factoryStock : inventory)[offer.item] ?? 0) < offer.quantity) return 'town_order_stock';
   return offer;
 }

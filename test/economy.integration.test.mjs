@@ -49,6 +49,7 @@ test('daily crop saturation and seven-day finances share the transaction and rep
   assert.equal(sold.ok, true);
   assert.deepEqual(sold, replay);
   assert.equal(sold.state.finance.revenue, 14);
+  assert.deepEqual(sold.state.market.history, [{ day: sold.state.serverTime.slice(0, 10), crop: 'wheat', units: 5, revenue: 14 }]);
   assert.equal(sold.state.finance.cashFlow, 7);
   assert.equal(sold.state.finance.inventoryValue, 0);
   state = await apply('plant', sold.state.revision, { crop: 'corn' });

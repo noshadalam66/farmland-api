@@ -1,3 +1,5 @@
+import type { FastifyInstance } from 'fastify';
+import type { AccountStore } from './account.js';
 import { industryActions, industryCodes } from './industry.js';
 import { farmReturnSummary } from './farm-return.js';
 import type { TerrainStorage } from './terrain-storage.js';
@@ -8,7 +10,7 @@ import cors from '@fastify/cors';
 import Fastify from 'fastify';
 import { registerLeaderboardRoutes, type LeaderboardStore } from './leaderboard.js';
 import { townOrderKeys } from './town-orders.js';
-import { buildingKinds } from './town.js';
+import { buildingKinds, townServiceActions } from './town.js';
 import { millActions } from './mill.js';
 import { animalSaleActions, animalSpecies } from './livestock.js';
 import { crops, type FarmCommand, type FarmStore } from './farm.js';
@@ -22,13 +24,15 @@ type FarmServices = {
   leaderboard?: LeaderboardStore;
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
+  accountStore?: AccountStore;
+  registerPublicAuth?: (app: FastifyInstance) => void;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
-  terrainStorage?: Pick<TerrainStorage, 'links'>;
+  terrainStorage?: Pick<TerrainStorage, 'links' | 'removeWorld'>;
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
-  verifyToken: (token: string) => Promise<{ uid: string }>;
+  verifyToken: (token: string) => Promise<{ uid: string; auth_time?: number }>;
 };
 
 const commandSchema = {
@@ -38,13 +42,14 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'pay_city_services', 'claim_season', 'claim_prestige', 'fulfil_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     partnerId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     orderKey: { type: 'string', enum: townOrderKeys },
     orderDate: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' },
+    townBuildingId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     townSite: { type: 'string', pattern: '^[a-z]+:[1-9][0-9]?$' },
     building: { type: 'string', enum: buildingKinds },
     species: { type: 'string', enum: animalSpecies },
@@ -61,9 +66,12 @@ const commandSchema = {
     { if: { properties: { action: { const: 'buy_world_parcel' } } },
       then: { required: ['parcelCode'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { required: ['parcelCode'] } } },
-    { if: { properties: { action: { const: 'fulfil_town_order' } } },
+    { if: { properties: { action: { enum: ['fulfil_town_order', 'cancel_town_order'] } } },
       then: { required: ['orderKey', 'orderDate'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { anyOf: [{ required: ['orderKey'] }, { required: ['orderDate'] }] } } },
+    { if: { properties: { action: { enum: townServiceActions } } },
+      then: { required: ['townBuildingId'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { required: ['townBuildingId'] } } },
     { if: { properties: { action: { const: 'build_town' } } },
       then: { required: ['building'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { anyOf: [{ required: ['building'] }, { required: ['townSite'] }] } } },
@@ -80,7 +88,7 @@ const commandSchema = {
     { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'] } } }, then: { not: { required: ['crop'] } } },
     { if: { properties: { action: { const: 'queue_crop' } } }, then: { required: ['crop'] } },
     { if: { properties: { action: { const: 'sell' } } }, then: { required: ['crop'], not: { required: ['plotId'] } } },
-    { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'pay_city_services', 'claim_season', 'claim_prestige'] } } },
+    { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige'] } } },
       then: { not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } } },
   ],
 } as const;
@@ -118,6 +126,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     }
   });
   if (!services) return app;
+  services.registerPublicAuth?.(app);
 
   if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'], exposedHeaders: ['X-Request-Id'] });
 
@@ -132,11 +141,33 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       try {
         const player = await services.verifyToken(token);
         request.playerUid = player.uid;
+        if (request.routeOptions.url === '/v1/account/delete' && request.method === 'POST') {
+          if (!player.auth_time || Date.now() / 1000 - player.auth_time > 300)
+            return reply.code(403).send({ code: 'recent_sign_in_required' });
+        } else if (services.accountStore && await services.accountStore.erased(player.uid)) {
+          return reply.code(401).send({ code: 'unauthorized' });
+        }
       } catch {
         return reply.code(401).send({ code: 'unauthorized' });
       }
     });
     farmApi.decorateRequest('playerUid', '');
+    if (services.accountStore) {
+      const account = services.accountStore;
+      farmApi.post('/account/delete', {
+        schema: { body: { type: 'object', additionalProperties: false, required: ['confirm'],
+          properties: { confirm: { const: true } } } },
+      }, async (request, reply) => {
+        try {
+          if (!await account.erase(request.playerUid))
+            return reply.code(409).send({ code: 'terrain_generation_active' });
+          return reply.code(204).send();
+        } catch (error) {
+          request.log.error({ err: error }, 'Account deletion failed');
+          return reply.code(503).send({ code: 'account_deletion_unavailable' });
+        }
+      });
+    }
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));

@@ -1,7 +1,7 @@
 import { createTerrainLinks } from '../dist/terrain-links.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -149,10 +149,19 @@ test('the terrain worker recovers an expired lease and serves the completed arti
   const playerUid = randomUUID();
   const otherUid = randomUUID();
   const store = new WorldStore(pool);
+  let failRemoteDeletion = true;
+  const remoteDeletions = [];
   const app = createApp({
     store: new FarmStore(pool),
     worldStore: store,
     terrainRoot,
+    terrainStorage: {
+      links: async () => null,
+      removeWorld: async (id) => {
+        if (failRemoteDeletion) throw new Error('Storage unavailable');
+        remoteDeletions.push(id);
+      },
+    },
     verifyToken: async (uid) => ({ uid }),
   });
   t.after(async () => {
@@ -200,6 +209,31 @@ test('the terrain worker recovers an expired lease and serves the completed arti
   assert.equal(water.statusCode, 200);
   assert.deepEqual(water.rawPayload, Buffer.alloc(33 * 33, 1));
   assert.equal((await get(otherUid, '/v1/world/terrain/water-0-0.u8')).statusCode, 404);
+
+  const { worldId } = (await get(playerUid, '/v1/world')).json();
+  const remove = (uid, id = worldId) => app.inject({
+    method: 'POST', url: '/v1/world/delete',
+    headers: { authorization: `Bearer ${uid}` }, payload: { worldId: id },
+  });
+  await pool.query("INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, '0-0')", [worldId]);
+  assert.equal((await remove(otherUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).json().status, 'ready');
+  assert.equal((await remove(playerUid)).statusCode, 503);
+  assert.equal((await get(playerUid, '/v1/world/terrain/manifest.json')).statusCode, 200);
+  failRemoteDeletion = false;
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).statusCode, 404);
+  assert.equal((await get(playerUid, '/v1/world/terrain/manifest.json')).statusCode, 404);
+  assert.deepEqual(remoteDeletions, [worldId]);
+  assert.equal((await pool.query('SELECT 1 FROM farm_world_parcels WHERE world_id = $1', [worldId])).rowCount, 0);
+  await assert.rejects(readdir(join(terrainRoot, worldId)), { code: 'ENOENT' });
+  const next = await store.queue(playerUid, { requestId: randomUUID(), latitude: 0, longitude: 0, areaKm2: 1 });
+  assert.equal(next.created, true);
+  assert.equal((await remove(playerUid, next.world.worldId)).statusCode, 409);
+  assert.equal((await remove(playerUid)).statusCode, 204);
+  assert.equal((await get(playerUid, '/v1/world')).json().worldId, next.world.worldId);
+  await store.cancel(playerUid, next.world.requestId);
 
   await store.queue(otherUid, { requestId: randomUUID(), latitude: 0, longitude: 0, areaKm2: 1 });
   assert.equal(await processTerrainJob(pool, { ...config, exporter: join(directory, 'missing.mjs') }), 'failed');
@@ -312,7 +346,10 @@ test('a selected world serves real terrain to a second session of the same accou
   });
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
-  const previewed = await preview(supported);
+  const boundary = [{ east: -1250, north: -1250 }, { east: 1250, north: -1250 },
+    { east: 1250, north: 1250 }, { east: -1000, north: 1250 }, { east: -1250, north: 1000 }];
+  assert.equal((await preview({ ...supported, boundary: [boundary[0], boundary[2], boundary[1], boundary[4]] })).statusCode, 400);
+  const previewed = await preview({ ...supported, boundary });
   assert.equal(previewed.statusCode, 200);
   assert.equal(previewed.json().sourceId, expectedRegion.sourceId);
   assert.equal(previewed.json().waterSourceId, expectedRegion.water.sourceId);
@@ -328,7 +365,7 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal((await get('/v1/world')).json().failureCode, 'terrain_outside_coverage');
 
   const selection = {
-    requestId: randomUUID(), ...supported,
+    requestId: randomUUID(), ...supported, boundary,
     replaceFailedRequestId: outside.requestId,
   };
   const submitted = await post(selection);
@@ -339,10 +376,14 @@ test('a selected world serves real terrain to a second session of the same accou
   const ready = (await get('/v1/world')).json();
   assert.equal(ready.status, 'ready');
   assert.equal(ready.sideMeters, 2500);
+  assert.deepEqual(ready.boundary, boundary);
   assert.equal(ready.worldId, submitted.json().worldId);
   const response = await terrain('manifest.json');
   assert.equal(response.statusCode, 200);
   const manifest = response.json();
+  assert.deepEqual(manifest.boundary, boundary);
+  assert.equal(manifest.parcels.find((parcel) => parcel.code === '0-0').insideBoundary, false);
+  assert.ok(manifest.parcels.filter((parcel) => parcel.eligible).every((parcel) => parcel.insideBoundary));
   const issue = await get('/v1/world/terrain-links');
   assert.equal(issue.statusCode, 200);
   assert.equal((await get('/v1/world/terrain-links', 'other-account')).statusCode, 404);
@@ -446,7 +487,7 @@ test('a selected world serves real terrain to a second session of the same accou
   } else {
     assert.ok(land.parcels.every(({ soil }) => soil === undefined));
   }
-  const available = land.parcels.find((parcel) => parcel.eligible);
+  const available = land.parcels.find((parcel) => parcel.available);
   assert.ok(available, 'Pilot world should have a dry expansion parcel.');
   const command = (revision, action, parcelCode) =>
     ({ expectedRevision: revision, commandId: randomUUID(), action, ...(parcelCode ? { parcelCode } : {}) });
@@ -460,6 +501,11 @@ test('a selected world serves real terrain to a second session of the same accou
   const blocked = land.parcels.find((parcel) => !parcel.eligible);
   assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', blocked.code))).json().code,
     'world_parcel_unavailable');
+  const disconnected = land.parcels.find((parcel) => parcel.eligible && !parcel.available);
+  if (disconnected) {
+    assert.equal((await submit(command(expansion.revision, 'buy_world_parcel', disconnected.code))).json().code,
+      'world_parcel_disconnected');
+  }
   const purchase = command(expansion.revision, 'buy_world_parcel', available.code);
   const attempts = await Promise.all([submit(purchase), submit(purchase, 'second-session')]);
   assert.ok(attempts.every((reply) => reply.statusCode === 200));
@@ -467,6 +513,12 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal(attempts[0].json().wallet.coins, expansion.wallet.coins - available.price);
   assert.equal((await submit({ ...purchase, parcelCode: blocked.code })).json().code, 'command_id_reused');
   const owned = (await get('/v1/world/parcels', 'second-session')).json();
-  assert.equal(owned.parcels.find((parcel) => parcel.code === available.code).owned, true);
+  const acquired = owned.parcels.find((parcel) => parcel.code === available.code);
+  assert.equal(acquired.owned, true);
+  assert.equal(acquired.available, false);
+  const [x, y] = available.code.split('-').map(Number);
+  const adjacent = new Set([`${x - 1}-${y}`, `${x + 1}-${y}`, `${x}-${y - 1}`, `${x}-${y + 1}`]);
+  assert.ok(owned.parcels.filter((parcel) => parcel.eligible && !parcel.owned && adjacent.has(parcel.code))
+    .every((parcel) => parcel.available));
 
 });

@@ -1,3 +1,4 @@
+import { registerNativeAuth } from './native-auth.js';
 import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
 import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
@@ -12,7 +13,8 @@ import { LeaderboardStore, parseLeaderboardWeights, startLeaderboardPublishing }
 import { ProfileStore } from './profile.js';
 import { readTerrainSourceConfig, terrainRegionOptions } from './terrain-sources.js';
 import { createTerrainPreview } from './terrain-preview.js';
-import { WorldStore } from './world.js';
+import { removeWorldTerrain, WorldStore } from './world.js';
+import { AccountStore } from './account.js';
 
 const { DATABASE_URL, FIREBASE_PROJECT_ID, WEB_ORIGIN, TERRAIN_ROOT, PORT } = process.env;
 if (Boolean(DATABASE_URL) !== Boolean(FIREBASE_PROJECT_ID)) {
@@ -23,14 +25,31 @@ const sources = await readTerrainSourceConfig(process.env);
 const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
+const terrainStorage = process.env.TERRAIN_STORAGE_BUCKET
+  ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined;
+const { NATIVE_FIREBASE_API_KEY, NATIVE_FIREBASE_AUTH_DOMAIN } = process.env;
 const services = pool && FIREBASE_PROJECT_ID ? {
-  store: new FarmStore(pool, TERRAIN_ROOT),
-  leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS)),
+  registerPublicAuth: NATIVE_FIREBASE_API_KEY && NATIVE_FIREBASE_AUTH_DOMAIN
+    ? (app: import('fastify').FastifyInstance) => registerNativeAuth(app, pool, {
+      apiKey: NATIVE_FIREBASE_API_KEY, authDomain: NATIVE_FIREBASE_AUTH_DOMAIN,
+      verify: (token) => getAuth().verifyIdToken(token, true),
+      mint: (uid) => getAuth().createCustomToken(uid),
+    }) : undefined,
+  store: new FarmStore(pool, TERRAIN_ROOT, sources),
+  leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS),
+    sources && 'regions' in sources ? sources.regions : []),
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
-  terrainStorage: process.env.TERRAIN_STORAGE_BUCKET
-    ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined,
+  terrainStorage,
+  accountStore: new AccountStore(pool, (worldId) => removeWorldTerrain(worldId, TERRAIN_ROOT, terrainStorage),
+    async (uid) => {
+      try {
+        await getAuth().deleteUser(uid);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'auth/user-not-found') throw error;
+      }
+    }),
   terrainLinks: process.env.TERRAIN_SIGNING_KEY
     ? createTerrainLinks(Buffer.from(process.env.TERRAIN_SIGNING_KEY, 'base64url')) : undefined,
   terrainPreview,

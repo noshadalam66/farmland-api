@@ -46,7 +46,7 @@ export function progressionUnlock(action: string, fields: { crop?: string | null
   if (['plant', 'plant_both', 'queue_crop'].includes(action) &&
       ['barley', 'soybean', 'cotton', 'sugarcane', 'fruit'].includes(fields.crop ?? '')) return 3;
   if (action === 'build_factory') return fields.industryCode === 'dairy' || fields.industryCode === 'rice_mill' ? 4 : 5;
-  if (action === 'fulfil_town_order') {
+  if (action === 'fulfil_town_order' || action === 'cancel_town_order') {
     if (fields.orderKey === 'export_clothing') return 9;
     if (fields.orderKey === 'wholesale_rice') return 4;
   }
@@ -64,13 +64,22 @@ export function seasonBounds(now: Date) {
   return { start: date(firstMonth), end: date(firstMonth + 3) };
 }
 
-export type SeasonalMetrics = { events: Record<string, number>; claimed: boolean };
+export type SeasonalMetrics = { events: Record<string, number>; daily: Record<string, number>; weekly: Record<string, number>; dailyClaimed: boolean; weeklyClaimed: boolean; claimed: boolean };
 
-export function seasonalExpression(start: string, end: string) {
-  return `jsonb_build_object(
-    'events', COALESCE((SELECT jsonb_object_agg(track, total)
+export function seasonalExpression(start: string, end: string, now = 'statement_timestamp()') {
+  const today = `(${now} AT TIME ZONE 'UTC')::date`;
+  const week = `date_trunc('week', ${today}::timestamp)::date`;
+  const counts = (from: string, until: string) => `COALESCE((SELECT jsonb_object_agg(track, total)
       FROM (SELECT track, sum(events) AS total FROM farm_progression_days
-        WHERE player_uid = player.uid AND day >= ${start} AND day < ${end} GROUP BY track) AS totals), '{}'::jsonb),
+        WHERE player_uid = player.uid AND day >= ${from} AND day < ${until} GROUP BY track) AS totals), '{}'::jsonb)`;
+  return `jsonb_build_object(
+    'events', ${counts(start, end)},
+    'daily', ${counts(today, today + ' + 1')},
+    'weekly', ${counts(week, week + ' + 7')},
+    'dailyClaimed', EXISTS (SELECT 1 FROM starter_farm_commands WHERE player_uid = player.uid
+      AND action = 'claim_daily_quest' AND quest_period = ${today}),
+    'weeklyClaimed', EXISTS (SELECT 1 FROM starter_farm_commands WHERE player_uid = player.uid
+      AND action = 'claim_weekly_quest' AND quest_period = ${week}),
     'claimed', EXISTS (SELECT 1 FROM starter_farm_commands WHERE player_uid = player.uid AND progression_season = ${start})
   )`;
 }
@@ -82,18 +91,43 @@ const seasonalGoals = [
   ['season_production', 'Collect production batches', 'industry', 5],
 ] as const;
 
+const dailyGoals = [
+  ['daily_harvest', 'Harvest crops', 'farming', 3],
+] as const;
+const weeklyGoals = [
+  ['weekly_harvest', 'Harvest crops', 'farming', 16],
+  ['weekly_care', 'Collect animal products or offspring', 'livestock', 4],
+  ['weekly_production', 'Collect production batches', 'industry', 4],
+] as const;
+
+function questProgress(goals: readonly (readonly [string, string, string, number])[], events: Record<string, number>) {
+  return goals.map(([key, name, track, target]) => {
+    const progress = Math.min(target, events[track] ?? 0);
+    return { key, name, progress, target, completed: progress === target };
+  });
+}
+
+function recurringQuest(now: Date, weekly: boolean, events: Record<string, number>, claimed: boolean) {
+  const start = new Date(now);
+  if (weekly) start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+  const end = new Date(start);
+  end.setUTCDate(end.getUTCDate() + (weekly ? 7 : 1));
+  const goals = questProgress(weekly ? weeklyGoals : dailyGoals, events);
+  return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10),
+    goals, claimed, reward: weekly ? 20 : 5, canClaim: !claimed && goals.every((goal) => goal.completed) };
+}
+
 export function progressionState(tracks: ProgressionTracks, seasonal: SeasonalMetrics, now: Date, gated: boolean, prestige: number) {
   const xp = Object.values(tracks).reduce((sum, track) => sum + track.xp, 0);
   const index = levels.filter(([threshold]) => xp >= threshold).length - 1;
   const [levelStart, title] = levels[index];
-  const seasonGoals = seasonalGoals.map(([key, name, track, target]) => {
-    const progress = Math.min(target, seasonal.events[track] ?? 0);
-    return { key, name, progress, target, completed: progress === target };
-  });
+  const seasonGoals = questProgress(seasonalGoals, seasonal.events);
   const prestigeAt = 400 + (prestige + 1) * 100;
   return {
     gated, prestige, prestigeAt, canPrestige: xp >= prestigeAt,
     unlocks: unlocks.map((offer) => ({ ...offer, unlocked: !gated || index + 1 >= offer.level })),
+    daily: recurringQuest(now, false, seasonal.daily, seasonal.dailyClaimed),
+    weekly: recurringQuest(now, true, seasonal.weekly, seasonal.weeklyClaimed),
     season: { ...seasonBounds(now), goals: seasonGoals, claimed: seasonal.claimed, reward: seasonReward,
       canClaim: !seasonal.claimed && seasonGoals.every((goal) => goal.completed) },
     level: index + 1, title, xp, levelStart,

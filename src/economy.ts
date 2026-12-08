@@ -5,6 +5,7 @@ export type EconomyMetrics = {
   expenses: number;
   refunds: number;
   sold: Record<string, number>;
+  history: { day: string; crop: string; units: number; revenue: number }[];
 };
 
 type TownDemand = { residents: number; served: { jobs: number; retail?: number }; wellbeing: number };
@@ -34,9 +35,9 @@ export function localCropPrices<Crop extends string>(
   return quotes;
 }
 
-export function economyTotals(metrics: EconomyMetrics, inventoryValue: number, contracts: { reward: number; fulfilled: boolean; unlocked: boolean }[]) {
+export function economyTotals(metrics: EconomyMetrics, inventoryValue: number, contracts: { reward: number; fulfilled: boolean; cancelled?: boolean; unlocked: boolean }[]) {
   const { periodStart, periodEnd, revenue, expenses, refunds } = metrics;
-  const open = contracts.filter((offer) => offer.unlocked && !offer.fulfilled);
+  const open = contracts.filter((offer) => offer.unlocked && !offer.fulfilled && !offer.cancelled);
   return {
     periodStart, periodEnd, revenue, expenses, refunds,
     netProfit: revenue - expenses + refunds,

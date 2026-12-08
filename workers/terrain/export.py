@@ -52,7 +52,38 @@ def terrain_overview(heights, spacing, water):
     }
 
 
-def find_starter_site(heights, spacing, water):
+def boundary_polygon(vertices, extent):
+    if vertices is None:
+        return None
+    ring = ogr.Geometry(ogr.wkbLinearRing)
+    if not 3 <= len(vertices) <= 24:
+        raise ValueError("Invalid world polygon vertex count.")
+    for point in vertices:
+        east, north = point["east"], point["north"]
+        if abs(east) > extent / 2 or abs(north) > extent / 2:
+            raise ValueError("World polygon extends beyond the terrain grid.")
+        ring.AddPoint_2D(east, north)
+    ring.CloseRings()
+    polygon = ogr.Geometry(ogr.wkbPolygon)
+    polygon.AddGeometry(ring)
+    if not polygon.IsValid() or polygon.GetArea() < 62500:
+        raise ValueError("World polygon must be simple and cover at least 62500 square metres.")
+    return polygon
+
+
+def contains_square(boundary, west, north, side):
+    if boundary is None:
+        return True
+    ring = ogr.Geometry(ogr.wkbLinearRing)
+    for x, y in ((west, north), (west + side, north), (west + side, north - side), (west, north - side)):
+        ring.AddPoint_2D(x, y)
+    ring.CloseRings()
+    square = ogr.Geometry(ogr.wkbPolygon)
+    square.AddGeometry(ring)
+    return bool(boundary.Contains(square))
+
+
+def find_starter_site(heights, spacing, water, boundary=None):
     if water is None:
         return None
 
@@ -75,17 +106,17 @@ def find_starter_site(heights, spacing, water):
 
     center_row = (heights.shape[0] - 1) / 2
     center_column = (heights.shape[1] - 1) / 2
-    index = np.argmin((rows + margin - center_row) ** 2 + (columns + margin - center_column) ** 2)
-    row, column = rows[index], columns[index]
-    return {
-        "eastMeters": float((column + margin - center_column) * spacing),
-        "northMeters": float((center_row - row - margin) * spacing),
-        "elevationMeters": float(high[row, column]),
-        "footprintMeters": footprint,
-    }
+    for index in np.argsort((rows + margin - center_row) ** 2 + (columns + margin - center_column) ** 2, kind="stable"):
+        row, column = rows[index], columns[index]
+        east = float((column + margin - center_column) * spacing)
+        north = float((center_row - row - margin) * spacing)
+        if contains_square(boundary, east - footprint / 2, north + footprint / 2, footprint):
+            return {"eastMeters": east, "northMeters": north,
+                    "elevationMeters": float(high[row, column]), "footprintMeters": footprint}
+    return None
 
 
-def parcel_grid(heights, spacing, water, starter_site):
+def parcel_grid(heights, spacing, water, starter_site, boundary=None):
     parcels = []
     cells = heights.shape[0] - 1
     width = cells // 4
@@ -105,10 +136,13 @@ def parcel_grid(heights, spacing, water, starter_site):
                 north_offset = abs(north - side / 2 - starter_site["northMeters"])
                 radius = (side + starter_site["footprintMeters"]) / 2
                 reserved = east_offset <= radius and north_offset <= radius
-            eligible = (not reserved and starter_site is not None and overview["waterPercent"] == 0
+            inside_boundary = contains_square(boundary, west, north, side)
+            eligible = (inside_boundary and not reserved and starter_site is not None and overview["waterPercent"] == 0
                         and overview["steepLandPercent"] is not None and overview["steepLandPercent"] <= 20)
             parcel = {"code": f"{x}-{y}", "westMeters": west, "northMeters": north,
                       "sideMeters": side, "reserved": reserved, "eligible": eligible, "overview": overview}
+            if boundary is not None:
+                parcel["insideBoundary"] = inside_boundary
             if wet_rows is not None:
                 distances = np.hypot(wet_rows - (row + width / 2), wet_columns - (col + width / 2))
                 parcel["nearestWaterSampleMeters"] = round(float(distances.min()) * spacing, 1) if distances.size else None
@@ -221,7 +255,7 @@ def add_parcel_soils(parcels, source, source_id, local):
             parcel["soil"] = {"sourceId": source_id, "mapUnitId": key, "mapUnitName": name}
 
 
-def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None, road_source=None, road_source_id=None, land_cover_source=None, land_cover_source_id=None, parcel_soil_source=None, parcel_soil_source_id=None):
+def export(source, source_id, latitude, longitude, area_km2, output, water_source=None, water_source_id=None, side_meters=None, geography=None, road_source=None, road_source_id=None, land_cover_source=None, land_cover_source_id=None, parcel_soil_source=None, parcel_soil_source_id=None, boundary=None):
     if area_km2 not in (1, 4, 9) or not (-80 <= latitude <= 80 and -180 <= longitude < 180):
         raise ValueError("Selection is outside the supported coordinate range or area presets.")
     if not source_id.strip():
@@ -244,6 +278,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                                     or (side_meters + CHUNK_METERS - 1) // CHUNK_METERS != chunks_per_axis):
         raise ValueError("Custom boundary width does not match the tile layout.")
     extent = side_meters if side_meters is not None else chunks_per_axis * CHUNK_METERS
+    polygon = boundary_polygon(boundary, extent)
     spacing = extent / (chunks_per_axis * CELLS_PER_CHUNK)
     samples = chunks_per_axis * CELLS_PER_CHUNK + 1
     # GDAL bounds describe pixel edges. Extend half a cell to sample the mesh boundary.
@@ -265,7 +300,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     land_cover = summarize_land_cover(land_cover_source, land_cover_source_id, local, edge, samples) \
         if land_cover_source is not None else None
     overview = terrain_overview(heights, spacing, water)
-    starter_site = find_starter_site(heights, spacing, water)
+    starter_site = find_starter_site(heights, spacing, water, polygon)
     if output is None:
         preview_cells = 8
         step = (heights.shape[0] - 1) // preview_cells
@@ -277,7 +312,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
         return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
                 "starterSite": starter_site, "previewGrid": preview_grid, **({"landCover": land_cover} if land_cover is not None else {}), **({"geography": geography} if geography is not None else {})}
 
-    parcels = parcel_grid(heights, spacing, water, starter_site)
+    parcels = parcel_grid(heights, spacing, water, starter_site, polygon)
     if (parcel_soil_source is None) != (parcel_soil_source_id is None):
         raise ValueError("Supply both a parcel soil layer and its identifier.")
     if parcel_soil_source is not None:
@@ -329,6 +364,8 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             manifest["roads"] = {"sourceId": road_source_id, "searchMeters": ROAD_SEARCH_METERS}
         if geography is not None:
             manifest["geography"] = geography
+        if boundary is not None:
+            manifest["boundary"] = boundary
         if side_meters is not None:
             manifest["sideMeters"] = side_meters
         if water is not None:
@@ -351,6 +388,7 @@ def main():
     parser.add_argument("--longitude", type=float, required=True)
     parser.add_argument("--area-km2", type=int, choices=(1, 4, 9), required=True)
     parser.add_argument("--side-meters", type=int)
+    parser.add_argument("--boundary-json", type=json.loads)
     parser.add_argument("--water-source", type=Path)
     parser.add_argument("--water-source-id")
     parser.add_argument("--geography-json", type=json.loads)
@@ -368,7 +406,7 @@ def main():
             args.source, args.source_id, args.latitude, args.longitude, args.area_km2,
             args.output, args.water_source, args.water_source_id, args.side_meters, args.geography_json,
             args.road_source, args.road_source_id, args.land_cover_source, args.land_cover_source_id,
-            args.parcel_soil_source, args.parcel_soil_source_id,
+            args.parcel_soil_source, args.parcel_soil_source_id, args.boundary_json,
         )
         if args.preview:
             print(json.dumps(result))

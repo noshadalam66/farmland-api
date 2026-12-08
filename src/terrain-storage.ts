@@ -46,6 +46,10 @@ export function createTerrainStorage(bucketName: string, cdn?: CdnSigning,
       await upload('manifest.json');
     },
 
+    async removeWorld(worldId: string) {
+      await bucket.deleteFiles({ prefix: `terrain/${worldId}/` });
+    },
+
     async links(worldId: string, artifactId: string, names: string[]) {
       const prefix = `terrain/${worldId}/${artifactId}/`;
       const [published] = await bucket.file(prefix + 'manifest.json').exists();
