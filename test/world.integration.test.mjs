@@ -346,7 +346,10 @@ test('a selected world serves real terrain to a second session of the same accou
   });
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);
-  const previewed = await preview(supported);
+  const boundary = [{ east: -1250, north: -1250 }, { east: 1250, north: -1250 },
+    { east: 1250, north: 1250 }, { east: -1000, north: 1250 }, { east: -1250, north: 1000 }];
+  assert.equal((await preview({ ...supported, boundary: [boundary[0], boundary[2], boundary[1], boundary[4]] })).statusCode, 400);
+  const previewed = await preview({ ...supported, boundary });
   assert.equal(previewed.statusCode, 200);
   assert.equal(previewed.json().sourceId, expectedRegion.sourceId);
   assert.equal(previewed.json().waterSourceId, expectedRegion.water.sourceId);
@@ -362,7 +365,7 @@ test('a selected world serves real terrain to a second session of the same accou
   assert.equal((await get('/v1/world')).json().failureCode, 'terrain_outside_coverage');
 
   const selection = {
-    requestId: randomUUID(), ...supported,
+    requestId: randomUUID(), ...supported, boundary,
     replaceFailedRequestId: outside.requestId,
   };
   const submitted = await post(selection);
@@ -373,10 +376,14 @@ test('a selected world serves real terrain to a second session of the same accou
   const ready = (await get('/v1/world')).json();
   assert.equal(ready.status, 'ready');
   assert.equal(ready.sideMeters, 2500);
+  assert.deepEqual(ready.boundary, boundary);
   assert.equal(ready.worldId, submitted.json().worldId);
   const response = await terrain('manifest.json');
   assert.equal(response.statusCode, 200);
   const manifest = response.json();
+  assert.deepEqual(manifest.boundary, boundary);
+  assert.equal(manifest.parcels.find((parcel) => parcel.code === '0-0').insideBoundary, false);
+  assert.ok(manifest.parcels.filter((parcel) => parcel.eligible).every((parcel) => parcel.insideBoundary));
   const issue = await get('/v1/world/terrain-links');
   assert.equal(issue.statusCode, 200);
   assert.equal((await get('/v1/world/terrain-links', 'other-account')).statusCode, 404);

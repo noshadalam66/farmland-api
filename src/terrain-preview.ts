@@ -1,8 +1,9 @@
+import { boundaryArguments, type BoundaryPoint } from './world-boundary.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { geographyArguments, selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 
-export type PreviewArea = { latitude: number; longitude: number; areaKm2: 1 | 4 | 9; sideMeters?: number };
+export type PreviewArea = { latitude: number; longitude: number; areaKm2: 1 | 4 | 9; sideMeters?: number; boundary?: BoundaryPoint[] };
 
 
 const run = promisify(execFile);
@@ -24,6 +25,7 @@ export function createTerrainPreview(config: TerrainSourceConfig) {
         '--area-km2', String(area.areaKm2),
         ...(area.sideMeters === undefined ? [] : ['--side-meters', String(area.sideMeters)]),
         ...geographyArguments(source),
+        ...boundaryArguments(area.boundary),
         ...(source.water ? ['--water-source', source.water.source, '--water-source-id', source.water.sourceId] : []),
       ], { timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 });
       return { status: 200, preview: { ...JSON.parse(stdout), ...area } } as const;
