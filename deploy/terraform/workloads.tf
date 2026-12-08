@@ -31,7 +31,7 @@ resource "google_cloud_run_v2_service" "api" {
       nfs {
         server    = each.value.terrain_nfs_ip
         path      = each.value.terrain_nfs_path
-        read_only = true
+        read_only = false
       }
     }
 
@@ -52,6 +52,16 @@ resource "google_cloud_run_v2_service" "api" {
           WEB_ORIGIN             = each.value.web_origin
           TERRAIN_ROOT           = "/terrain/artifacts"
           TERRAIN_REGION_CATALOG = "/terrain/datasets/terrain-regions.json"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = each.value.native_sign_in == null ? {} : {
+          NATIVE_FIREBASE_API_KEY      = each.value.native_sign_in.api_key
+          NATIVE_FIREBASE_AUTH_DOMAIN = each.value.native_sign_in.auth_domain
         }
         content {
           name  = env.key

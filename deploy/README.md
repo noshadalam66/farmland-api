@@ -293,3 +293,14 @@ Set `LEADERBOARD_WEIGHTS` in the API environment (or
 totaling 100. The order is farming, livestock, industry, city and
 sustainability. The default gives each category 20 percent. The publisher
 runs in the API process and retries on its next minute tick.
+
+
+### Android and iOS provider sign-in
+
+Set the Terraform workload's optional `native_sign_in` object with the Firebase
+web API key and Auth domain. Add the API hostname to Firebase Authorized Domains
+and enable Google and Apple in the same Firebase project. Set
+`FARMLAND_FIREBASE_AUTH_DOMAIN` in the Unity build environment to expose the
+provider buttons. Verify the browser and game handoff on both device platforms.
+The runtime service account needs permission to verify revocation status and
+mint custom tokens in the selected Firebase project.

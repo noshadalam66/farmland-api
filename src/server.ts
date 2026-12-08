@@ -1,3 +1,4 @@
+import { registerNativeAuth } from './native-auth.js';
 import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
 import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
@@ -26,7 +27,14 @@ const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
 const terrainStorage = process.env.TERRAIN_STORAGE_BUCKET
   ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined;
+const { NATIVE_FIREBASE_API_KEY, NATIVE_FIREBASE_AUTH_DOMAIN } = process.env;
 const services = pool && FIREBASE_PROJECT_ID ? {
+  registerPublicAuth: NATIVE_FIREBASE_API_KEY && NATIVE_FIREBASE_AUTH_DOMAIN
+    ? (app: import('fastify').FastifyInstance) => registerNativeAuth(app, pool, {
+      apiKey: NATIVE_FIREBASE_API_KEY, authDomain: NATIVE_FIREBASE_AUTH_DOMAIN,
+      verify: (token) => getAuth().verifyIdToken(token, true),
+      mint: (uid) => getAuth().createCustomToken(uid),
+    }) : undefined,
   store: new FarmStore(pool, TERRAIN_ROOT, sources),
   leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS),
     sources && 'regions' in sources ? sources.regions : []),

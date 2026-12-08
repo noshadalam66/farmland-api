@@ -122,7 +122,7 @@ resource "google_project_iam_custom_role" "account_erasure" {
   project     = var.project_id
   role_id     = "farmlandAccountErasure"
   title       = "FarmLand account erasure"
-  permissions = ["firebaseauth.users.delete"]
+  permissions = ["firebaseauth.users.delete", "firebaseauth.users.get"]
 }
 
 resource "google_project_iam_member" "account_erasure" {

@@ -27,6 +27,7 @@ export class AccountStore {
       await client.query('DELETE FROM world_requests WHERE player_uid = $1', [uid]);
       await client.query('DELETE FROM farm_leaderboard_preferences WHERE player_uid = $1', [uid]);
       await client.query('DELETE FROM player_profiles WHERE player_uid = $1', [uid]);
+      await client.query('DELETE FROM native_provider_sessions WHERE verified_uid = $1', [uid]);
       await client.query('DELETE FROM starter_farms WHERE player_uid = $1', [uid]);
       await client.query(`INSERT INTO erased_player_accounts VALUES (sha256(convert_to($1, 'UTF8')))
         ON CONFLICT DO NOTHING`, [uid]);

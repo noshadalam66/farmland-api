@@ -1,3 +1,4 @@
+import type { FastifyInstance } from 'fastify';
 import type { AccountStore } from './account.js';
 import { industryActions, industryCodes } from './industry.js';
 import { farmReturnSummary } from './farm-return.js';
@@ -24,6 +25,7 @@ type FarmServices = {
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
   accountStore?: AccountStore;
+  registerPublicAuth?: (app: FastifyInstance) => void;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
   terrainStorage?: Pick<TerrainStorage, 'links' | 'removeWorld'>;
@@ -124,6 +126,7 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     }
   });
   if (!services) return app;
+  services.registerPublicAuth?.(app);
 
   if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'], exposedHeaders: ['X-Request-Id'] });
 
