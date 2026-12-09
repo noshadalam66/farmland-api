@@ -70,7 +70,11 @@ used for the test.
   and confirm it meets the configured latency limit and target rate.
 - Exercise gameplay commands and world generation separately on staging
   fixture accounts. Use the integration suite for command replay and
-  double-spending checks. Measure backlog drain time after pausing and
+  double-spending checks. On a migrated local fixture database, run
+  `npm run build` and set `FARMLAND_TIMER_DRILL_DATABASE_URL` before running
+  `node test/phase-twenty-timer-drill.mjs`. The drill exercises concurrent
+  recovery and verifies that the future timer stays pending. Its duration
+  covers the database batches. Measure elapsed time separately when pausing and
   restarting the staging timer worker.
 - Check for the `farm_timer_backlog` warning while overdue timers remain
   after processing. The API samples at most once per minute and warns
