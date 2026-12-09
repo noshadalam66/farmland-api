@@ -24,11 +24,11 @@ variable "workload" {
     terrain_nfs_ip       = string
     terrain_nfs_path     = string
     database_url_version = string
-    native_sign_in       = optional(object({
+    native_sign_in = optional(object({
       api_key     = string
       auth_domain = string
     }))
-    leaderboard_weights  = optional(string, "20,20,20,20,20")
+    leaderboard_weights = optional(string, "20,20,20,20,20")
   })
   default = null
 }

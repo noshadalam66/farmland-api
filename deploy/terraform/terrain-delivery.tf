@@ -38,8 +38,8 @@ resource "google_storage_bucket_iam_member" "terrain_runtime" {
 }
 
 resource "google_service_account_iam_member" "terrain_signer" {
-  for_each           = { for key, workload in local.workloads : key => workload
-    if var.enable_terrain_storage || workload.native_sign_in != null }
+  for_each = { for key, workload in local.workloads : key => workload
+  if var.enable_terrain_storage || workload.native_sign_in != null }
   service_account_id = google_service_account.runtime.name
   role               = "roles/iam.serviceAccountTokenCreator"
   member             = "serviceAccount:${google_service_account.runtime.email}"

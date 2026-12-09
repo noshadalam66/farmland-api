@@ -45,6 +45,8 @@ jobs:
           done
       - run: npm ci
       - run: npm run test:integration
+      - name: Verify farm timer backlog recovery
+        run: FARMLAND_TIMER_DRILL_DATABASE_URL="$TEST_DATABASE_URL" node test/phase-twenty-timer-drill.mjs
 
   infrastructure:
     runs-on: ubuntu-latest

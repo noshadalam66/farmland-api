@@ -65,6 +65,8 @@ if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
 const app = createApp(services, WEB_ORIGIN);
 const stopFarmSimulation = pool ? startFarmSimulation(pool, (error) => {
   app.log.error({ err: error }, 'Farm simulation batch failed');
+}, (oldestSeconds) => {
+  app.log.warn({ event: 'farm_timer_backlog', oldestSeconds }, 'Farm simulation timer backlog');
 }) : undefined;
 const stopLeaderboardPublishing = services ? startLeaderboardPublishing(services.leaderboard, (error) => {
   app.log.error({ err: error }, 'Leaderboard publication failed');

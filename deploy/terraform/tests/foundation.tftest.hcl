@@ -21,6 +21,7 @@ run "production_workload" {
   command = plan
   variables {
     environment                     = "production"
+    notification_channels           = ["projects/farmland-test-project/notificationChannels/123"]
     enable_terrain_storage          = true
     terrain_cdn                     = { key_name = "staging-key", key_version = "1" }
     enable_web_cdn                  = true
@@ -55,5 +56,12 @@ run "production_workload" {
     condition     = google_storage_bucket_iam_member.terrain_backup["active"].role == "roles/storage.objectCreator"
     error_message = "The terrain exporter must not be able to overwrite or delete backups."
   }
-
+  assert {
+    condition     = strcontains(google_logging_metric.farm_timer_backlog["active"].filter, "jsonPayload.event=\"farm_timer_backlog\"")
+    error_message = "The timer metric must select structured backlog warnings."
+  }
+  assert {
+    condition     = toset(google_monitoring_alert_policy.farm_timer_backlog["active"].notification_channels) == toset(var.notification_channels)
+    error_message = "The timer alert must notify the configured channels."
+  }
 }

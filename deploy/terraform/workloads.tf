@@ -60,7 +60,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
       dynamic "env" {
         for_each = each.value.native_sign_in == null ? {} : {
-          NATIVE_FIREBASE_API_KEY      = each.value.native_sign_in.api_key
+          NATIVE_FIREBASE_API_KEY     = each.value.native_sign_in.api_key
           NATIVE_FIREBASE_AUTH_DOMAIN = each.value.native_sign_in.auth_domain
         }
         content {

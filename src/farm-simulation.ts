@@ -2,6 +2,8 @@ import type { Pool } from 'pg';
 
 const batchSize = 100;
 const intervalMs = 5_000;
+const backlogCheckIntervalMs = 60_000;
+const oldestTimerWarningSeconds = 120;
 
 export async function completeDueFarmTimers(pool: Pool, limit = batchSize): Promise<number> {
   if (!Number.isInteger(limit) || limit < 1 || limit > batchSize) {
@@ -77,16 +79,34 @@ export async function processPoultryAutomation(pool: Pool): Promise<number> {
   return result.rowCount ?? 0;
 }
 
-export function startFarmSimulation(pool: Pool, reportError: (error: unknown) => void) {
+export async function oldestDueFarmTimerSeconds(pool: Pool): Promise<number> {
+  const { rows: [timer] } = await pool.query<{ age_seconds: number }>(
+    `SELECT floor(EXTRACT(EPOCH FROM statement_timestamp() - next_due_at))::integer AS age_seconds
+     FROM farm_simulation_timers
+     WHERE completed_at IS NULL AND next_due_at <= statement_timestamp()
+     ORDER BY next_due_at LIMIT 1`,
+  );
+  return timer?.age_seconds ?? 0;
+}
+
+export function startFarmSimulation(pool: Pool, reportError: (error: unknown) => void,
+  reportBacklog: (oldestSeconds: number) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
   let stopped = false;
+  let nextBacklogCheck = 0;
   function schedule() {
     if (stopped) return;
     timer = setTimeout(() => {
       running = completeDueFarmTimers(pool)
         .then(() => processPoultryAutomation(pool))
-        .then(() => {}, reportError)
+        .then(async () => {
+          if (Date.now() < nextBacklogCheck) return;
+          nextBacklogCheck = Date.now() + backlogCheckIntervalMs;
+          const oldestSeconds = await oldestDueFarmTimerSeconds(pool);
+          if (oldestSeconds >= oldestTimerWarningSeconds) reportBacklog(oldestSeconds);
+        })
+        .catch(reportError)
         .finally(schedule);
     }, intervalMs);
     timer.unref();
