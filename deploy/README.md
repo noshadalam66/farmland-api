@@ -53,6 +53,31 @@ east edge is excluded. The selected elevation dataset must cover the full
 requested square. Restart the API and worker together after publishing catalog
 changes and allow queued terrain jobs to finish before changing their coverage.
 
+## Phase 20 performance and recovery checks
+
+Use a staging deployment with representative terrain, farms, and database
+size. Prepare disposable accounts with generated worlds before collecting
+performance evidence. Record the deployment revisions and peak-rate estimate
+used for the test.
+
+- Set `FARM_API_ORIGIN` and `FARMLAND_STAGING_ORIGIN` to the same staging
+  origin. Set `FARMLAND_LOAD_ID_TOKENS` to the comma-separated fixture account
+  tokens via the local environment. Keep tokens out of the saved report.
+- Set `FARMLAND_EXPECTED_PEAK_RPS`, `FARMLAND_LOAD_SECONDS`,
+  `FARMLAND_LOAD_CONCURRENCY`, and `FARMLAND_LOAD_P95_MS`. Run
+  `node test/phase-twenty-load.mjs`. The runner targets ten times the input
+  peak across farm, world, parcel and leaderboard reads. Save the JSON
+  and confirm it meets the configured latency limit and target rate.
+- Exercise gameplay commands and world generation separately on staging
+  fixture accounts. Use the integration suite for command replay and
+  double-spending checks. Measure backlog drain time after pausing and
+  restarting the staging timer worker.
+- Run the staging backup and restore drill below. Compare player state and
+  terrain checksums from the restored stack, and record restore time.
+- Record Unity frame rate, memory and terrain streaming behavior on the
+  supported devices. Confirm alert delivery, review economy balance, and
+  record the security, privacy and terrain data licensing sign-offs.
+
 ## Phase 18 staging acceptance
 
 1. Apply the database revision pinned by the API integration workflow to staging.
