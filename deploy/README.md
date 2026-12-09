@@ -72,6 +72,10 @@ used for the test.
   fixture accounts. Use the integration suite for command replay and
   double-spending checks. Measure backlog drain time after pausing and
   restarting the staging timer worker.
+- Check for the `farm_timer_backlog` warning while overdue timers remain
+  after processing. The API samples at most once per minute and warns
+  when the oldest pending timer is at least two minutes overdue. Configure
+  Cloud Monitoring notification channels and verify the alert reaches them.
 - Run the staging backup and restore drill below. Compare player state and
   terrain checksums from the restored stack, and record restore time.
 - Record Unity frame rate, memory and terrain streaming behavior on the

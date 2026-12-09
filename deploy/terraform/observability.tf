@@ -46,3 +46,40 @@ resource "google_monitoring_alert_policy" "api" {
     }
   }
 }
+
+resource "google_logging_metric" "farm_timer_backlog" {
+  for_each = local.workloads
+  name     = "${local.name}-timer-backlog"
+  filter   = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api[each.key].name}\" AND jsonPayload.event=\"farm_timer_backlog\""
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_monitoring_alert_policy" "farm_timer_backlog" {
+  for_each              = length(var.notification_channels) > 0 ? local.workloads : {}
+  display_name          = "${local.name} delayed farm timers"
+  combiner              = "OR"
+  notification_channels = var.notification_channels
+
+  conditions {
+    display_name = "Farm timers remain overdue"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.farm_timer_backlog[each.key].name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+}
