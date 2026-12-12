@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 assert.ok(process.env.FARM_API_ORIGIN, 'Set FARM_API_ORIGIN.');
 const origin = new URL(process.env.FARM_API_ORIGIN);
@@ -64,7 +65,8 @@ async function snapshot(session) {
       tiles[name] = digest;
     }
   }
-  const { revision, inventory, wallet, plot, starterParcel, expansion, livestock, mill, bakery, industry, town } = farm;
+  const { revision, inventory, wallet, plot, starterParcel, expansion, livestock,
+    mill, bakery, industry, town, coastal } = farm;
   // Crop condition and town projections can change between reads without a write.
   const stablePlot = (field) => {
     if (!field) return field;
@@ -74,7 +76,13 @@ async function snapshot(session) {
   return { world, manifest, tiles, profile, parcels, farm: {
     revision, inventory, wallet, plot: stablePlot(plot), starterParcel,
     expansion: expansion ? { ...expansion, plot: stablePlot(expansion.plot) } : expansion,
-    livestock, mill, bakery, industry, buildings: town?.buildings,
+    livestock, mill, bakery, industry,
+    town: { buildings: town?.buildings, zoning: town?.zoning },
+    coastal: coastal ? {
+      fishedToday: coastal.fishedToday,
+      shellfishOwned: coastal.shellfishOwned,
+      shellfishReadyAt: coastal.shellfishReadyAt,
+    } : null,
   } };
 }
 
@@ -94,6 +102,8 @@ if (process.env.WEB_ORIGIN) {
 }
 
 const [web, android, ios] = await Promise.all(sessions.map(snapshot));
-assert.deepEqual(android, web, 'Android and Web session state diverged.');
-assert.deepEqual(ios, web, 'iOS and Web session state diverged.');
-console.log('Three authenticated sessions returned matching profile, world, terrain, parcels, inventory, wallet, buildings, and timers.');
+for (const [platform, snapshot] of [['Android', android], ['iOS', ios]]) {
+  for (const field of Object.keys(web))
+    assert.ok(isDeepStrictEqual(snapshot[field], web[field]), `${platform} and Web differ in ${field}.`);
+}
+console.log('Three authenticated sessions returned matching profile, world, terrain, parcels, and farm state including zoning, orientation, and coastal progress where present.');
