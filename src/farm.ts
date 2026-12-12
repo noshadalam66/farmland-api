@@ -1,3 +1,4 @@
+import { coastalState, regionalForecast, shellfishGrowMilliseconds, type CoastalAction, type CoastalError } from './regional.js';
 import { selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 import { progressionExpression, progressionState, progressionUnlock, seasonBounds, seasonalExpression, seasonReward, type SeasonalMetrics, type ProgressionTracks } from './progression.js';
 import { economyTotals, localCropPrices, type EconomyMetrics } from './economy.js';
@@ -45,7 +46,7 @@ export type FarmCommand = {
   | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand' | 'treat_pests'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
-  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_weekly_quest' | 'claim_prestige'; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_weekly_quest' | 'claim_prestige' | CoastalAction; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_animal'; crop?: never; plotId?: never; species: AnimalSpecies; animalId?: never }
   | { action: 'feed_animal' | 'water_animal' | 'treat_animal' | 'collect_animal' | 'process_animal'; crop?: never; plotId?: never; species?: never; animalId: string }
   | { action: 'start_breeding'; crop?: never; plotId?: never; species?: never; animalId: string; partnerId: string }
@@ -57,6 +58,9 @@ export type FarmCommand = {
 
 type FarmRow = PlotRow & Record<Crop, number> & {
   town_zoning: TownZoning | null;
+  coast_fished_at: Date | null;
+  shellfish_farm_owned: boolean;
+  shellfish_ready_at: Date | null;
   starter_parcel_owned: boolean;
   progression_gates: boolean;
   prestige: number;
@@ -104,6 +108,8 @@ export type FarmState = {
   market: { history?: EconomyMetrics['history']; sellPrices: Record<Crop, number>; nextSalePrices?: Record<Crop, number> };
   cropGrowthMilliseconds: Record<Crop, number>;
   cropBiome?: string;
+  regionalWeather?: ReturnType<typeof regionalForecast>;
+  coastal?: ReturnType<typeof coastalState>;
   cropBiomeGrowthPercent?: Partial<Record<Crop, number>>;
   fieldQueueEnabled: true;
   bulkFieldsEnabled: true;
@@ -127,7 +133,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError; state: FarmState };
+  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -234,7 +240,8 @@ const biomeGrowthPercent: Record<string, Partial<Record<Crop, number>>> = {
 function growthDuration(crop: Crop, now: Date, biome: string | undefined, ratoon = false) {
   const winterPenalty = seasonAt(now) === 'winter' && (crop === 'cotton' || crop === 'sugarcane') ? 1.2 : 1;
   const biomePercent = biomeGrowthPercent[biome?.toLowerCase() ?? '']?.[crop] ?? 100;
-  return Math.round((ratoon ? 90_000 : growthMilliseconds[crop]) * winterPenalty * biomePercent / 100);
+  return Math.round((ratoon ? 90_000 : growthMilliseconds[crop]) * winterPenalty * biomePercent / 100
+    * (regionalForecast(biome, now)?.growthPercent ?? 100) / 100);
 }
 
 function fieldCondition(plot: PlotRow, now: Date) {
@@ -296,6 +303,8 @@ function plotState(plot: PlotRow | undefined, now: Date): PlotState {
 
 function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], orderOutcomes: TownOrderOutcome[], expansion?: PlotRow, grades: CropGrades = {}, processedAnimals: Animal[] = [], industry?: Industry, paid = false, biome?: string): FarmState {
   const town = townState(buildings, now, paid, farm.town_zoning ?? {});
+  const regionalWeather = regionalForecast(biome, now);
+  const coastal = coastalState(biome, now, farm);
   return {
     revision: farm.revision,
     ...(industry ? { industry: industryState(industry, Boolean(expansion), farm) } : {}),
@@ -315,6 +324,8 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
     cropSeedPrices,
     irrigation: { starter: farm.irrigated ?? false, expansion: expansion?.irrigated ?? false, price: irrigationPrice },
     cropGrowthMilliseconds: Object.fromEntries(crops.map((crop) => [crop, growthDuration(crop, now, biome)])) as Record<Crop, number>,
+    ...(regionalWeather ? { regionalWeather } : {}),
+    ...(coastal ? { coastal } : {}),
     ...(biome ? { cropBiome: biome, cropBiomeGrowthPercent: biomeGrowthPercent[biome.toLowerCase()] ?? {} } : {}),
     plot: plotState(farm, now),
     livestock: { animals, prices: animalPrices, capacity: animalCapacity, treatmentPrice, housing, processedAnimals,
@@ -356,7 +367,7 @@ export class FarmStore {
   async load(playerUid: string): Promise<FarmState> {
     const { rows: [farm] } = await this.pool.query<FarmRow & { grades: CropGrades; economy: EconomyMetrics; progression: ProgressionTracks; seasonal: SeasonalMetrics; latitude: number | null; longitude: number | null; server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
       expansion_queued_crop: Crop | null; expansion_seed_batch_id: string | null; expansion_queued_seed_batch_id: string | null; expansion_reserved_seed_coins: number; expansion_farmhand_used: boolean; expansion_soil_nutrients: number; expansion_pests_treated: boolean; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; orderOutcomes: TownOrderOutcome[] }>(
-      `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns}, farm.town_zoning,
+      `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns}, farm.town_zoning, farm.coast_fished_at, farm.shellfish_farm_owned, farm.shellfish_ready_at,
               COALESCE(farm.progression_gates, true) AS progression_gates, COALESCE(farm.prestige, 0) AS prestige,
               COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
@@ -611,6 +622,36 @@ export class FarmStore {
         const { rows: [row] } = await client.query<{ industry: Industry }>(
           `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid]);
         updatedIndustry = row.industry;
+        break;
+      }
+      case 'fish_coast':
+      case 'build_shellfish_farm':
+      case 'seed_shellfish':
+      case 'harvest_shellfish': {
+        const coastal = state.coastal;
+        if (!coastal?.unlocked) return { ok: false, code: 'coast_required', state };
+        const fishing = command.action === 'fish_coast';
+        const building = command.action === 'build_shellfish_farm';
+        const seeding = command.action === 'seed_shellfish';
+        const harvesting = command.action === 'harvest_shellfish';
+        if ((fishing || seeding) && coastal.storm) return { ok: false, code: 'coastal_storm', state };
+        if (fishing && coastal.fishedToday) return { ok: false, code: 'fishing_limit', state };
+        if (building && coastal.shellfishOwned) return { ok: false, code: 'shellfish_farm_owned', state };
+        if ((seeding || harvesting) && !coastal.shellfishOwned) return { ok: false, code: 'shellfish_farm_required', state };
+        if (seeding && farm.shellfish_ready_at) return { ok: false, code: 'shellfish_in_progress', state };
+        if (harvesting && (!farm.shellfish_ready_at || now < farm.shellfish_ready_at))
+          return { ok: false, code: 'shellfish_not_ready', state };
+        coinDelta = fishing ? coastal.fishingIncome : building ? -coastal.shellfishBuildPrice
+          : seeding ? -coastal.shellfishSeedPrice : coastal.shellfishIncome;
+        if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
+        reason = coinDelta > 0 ? 'coastal_sale' : 'coastal_investment';
+        const readyAt = harvesting ? null : seeding ? new Date(now.getTime() + shellfishGrowMilliseconds) : farm.shellfish_ready_at;
+        const { rows: [coastalFarm] } = await client.query<FarmRow>(
+          `UPDATE starter_farms SET coins = coins + $2, revision = revision + 1, coast_fished_at = $3,
+             shellfish_farm_owned = $4, shellfish_ready_at = $5 WHERE player_uid = $1 RETURNING *`,
+          [playerUid, coinDelta, fishing ? now : farm.coast_fished_at, coastal.shellfishOwned || building, readyAt],
+        );
+        updated = coastalFarm;
         break;
       }
       case 'sell':

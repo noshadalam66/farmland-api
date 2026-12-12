@@ -9,6 +9,7 @@ export function farmReturnSummary(farm: FarmState) {
   const animalProducts = farm.livestock.animals.filter((animal) => ready(animal.productReadyAt)).length;
   const breadBatches = [farm.bakery.readyAt, farm.bakery.queuedReadyAt].filter(ready).length;
   return {
+    ...(ready(farm.coastal?.shellfishReadyAt) ? { shellfish: true } : {}),
     crops,
     treatablePlots,
     offlineExpenses: 0,

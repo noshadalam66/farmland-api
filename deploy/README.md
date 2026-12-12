@@ -353,3 +353,28 @@ and enable Google and Apple in the same Firebase project. Set
 provider buttons. Verify the browser and game handoff on both device platforms.
 The runtime service account needs permission to verify revocation status and
 mint custom tokens in the selected Firebase project.
+
+## Pacifica Coast and regional gameplay
+
+Add the Pacifica Coast entry from `terrain-regions.example.json` to the
+deployed terrain catalog after preparing its files alongside the catalog:
+
+```sh
+mkdir -p pacifica-coast/water
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=30 gdal_translate \
+  -projwin -122.53 37.65 -122.45 37.58 -co COMPRESS=DEFLATE \
+  /vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n38w123/USGS_13_n38w123_20220810.tif \
+  pacifica-coast/elevation.tif
+curl -fL https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER/tl_2024_06081_areawater.zip \
+  -o pacifica-water.zip
+unzip pacifica-water.zip -d pacifica-coast/water
+```
+
+The catalog credits public-domain USGS 3DEP elevation and Census TIGER/Line
+Area Water. Its SFO climate reference uses NOAA 1991–2020 regional normals.
+The game forecast is simulated and advances on UTC days. Hazards slow the
+next planting without rewriting active timers. A coastal storm blocks
+fishing and seeding. Coastal farms sell one catch per UTC day and can grow
+and sell shellfish in a separate server-timed production cycle.
+
+Apply migration 000065 before deploying the API.
