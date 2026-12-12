@@ -83,3 +83,32 @@ resource "google_monitoring_alert_policy" "farm_timer_backlog" {
     }
   }
 }
+
+resource "google_logging_metric" "client_usage" {
+  for_each = local.workloads
+  name     = "${local.name}-client-usage"
+  filter   = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api[each.key].name}\" AND jsonPayload.event=\"opt_in_client_event\""
+
+  label_extractors = {
+    event    = "EXTRACT(jsonPayload.name)"
+    platform = "EXTRACT(jsonPayload.platform)"
+  }
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+
+    labels {
+      key        = "event"
+      value_type = "STRING"
+    }
+
+    labels {
+      key        = "platform"
+      value_type = "STRING"
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}

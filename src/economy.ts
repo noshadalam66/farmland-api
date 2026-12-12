@@ -26,7 +26,8 @@ export function localCropPrices<Crop extends string>(
     const sold = metrics.sold[crop] ?? 0;
     const supplySurplus = stock[crop] >= demand * 3;
     const priority = established && sold < demand && !supplySurplus && (!isFresh || seasonalProduce);
-    const marketDelta = sold >= demand ? -1 : priority ? 1 : 0;
+    const saturation = sold >= demand ? Math.min(3, Math.floor(sold / demand)) : 0;
+    const marketDelta = saturation > 0 ? -saturation : priority ? 1 : 0;
     const distance = Math.max(1, Math.ceil(base[crop] * 0.3));
     const lower = Math.max(1, base[crop] - distance);
     // Preserve the existing grade premium as part of the quote, within this bounded market range.

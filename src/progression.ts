@@ -1,8 +1,8 @@
 const levels = [
   [0, 'Beginner Farmer'],
   [12, 'Livestock Owner'],
-  [32, 'Agricultural Entrepreneur'],
-  [60, 'Farm Business Owner'],
+  [30, 'Agricultural Entrepreneur'],
+  [56, 'Farm Business Owner'],
   [96, 'Industrial Farmer'],
   [140, 'Village Developer'],
   [192, 'Town Mayor'],
@@ -95,7 +95,7 @@ const dailyGoals = [
   ['daily_harvest', 'Harvest crops', 'farming', 3],
 ] as const;
 const weeklyGoals = [
-  ['weekly_harvest', 'Harvest crops', 'farming', 16],
+  ['weekly_harvest', 'Harvest crops', 'farming', 14],
   ['weekly_care', 'Collect animal products or offspring', 'livestock', 4],
   ['weekly_production', 'Collect production batches', 'industry', 4],
 ] as const;
