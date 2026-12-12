@@ -298,6 +298,45 @@
           "annualPrecipitationMm": 3057.9
         }
       }
+    },
+    {
+      "id": "pacifica-coast",
+      "center": {
+        "latitude": 37.6125,
+        "longitude": -122.4925
+      },
+      "bounds": {
+        "south": 37.594,
+        "west": -122.51,
+        "north": 37.634,
+        "east": -122.462
+      },
+      "source": "pacifica-coast/elevation.tif",
+      "sourceId": "USGS-3DEP/USGS_13_n38w123_20220810",
+      "water": {
+        "source": "pacifica-coast/water/tl_2024_06081_areawater.shp",
+        "sourceId": "TIGER2024/tl_2024_06081_areawater"
+      },
+      "geography": {
+        "label": "Pacifica Coast, California",
+        "elevation": {
+          "attribution": "U.S. Geological Survey 3DEP",
+          "license": "U.S. public domain",
+          "resolutionMeters": 10
+        },
+        "water": {
+          "attribution": "U.S. Census Bureau TIGER/Line Area Water",
+          "license": "U.S. public domain"
+        },
+        "climate": {
+          "sourceId": "NOAA-NCEI-Normals/USW00023234",
+          "station": "San Francisco International Airport, California",
+          "period": "1991–2020",
+          "annualMeanCelsius": 14.8,
+          "annualPrecipitationMm": 498.9
+        },
+        "biome": "Coastal"
+      }
     }
   ]
 }

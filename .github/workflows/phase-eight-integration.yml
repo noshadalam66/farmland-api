@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: noshadalam66/farmland-db
-          ref: 76e75ec3ea3b4f0c7c14702914b67d03950c05eb
+          ref: f4183bd55902d30a91bbc6d8a1f5e3c655d6898e
           path: schema
           persist-credentials: false
       - uses: actions/setup-node@v4
