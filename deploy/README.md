@@ -378,3 +378,22 @@ fishing and seeding. Coastal farms sell one catch per UTC day and can grow
 and sell shellfish in a separate server-timed production cycle.
 
 Apply migration 000065 before deploying the API.
+
+## Phase 25 usage and balance
+
+The optional client events are counted by platform and event in the
+`logging.googleapis.com/user/<deployment-name>-client-usage` metric.
+The authenticated endpoint accepts only the fixed event and platform
+values. Event logs carry no player ID, device identifier, location,
+exception message, or stack trace. Counts are best effort and
+installation-based. Day 1, 7, and 30 counts are from the first opted-in
+farm load on that installation, with dates based on the server's UTC day.
+Count `runtime_exception` as a managed exception signal. Native process
+terminations and full crash-free-user metrics require platform validation
+and a consent-aware crash reporting integration.
+
+Repeated sales above market demand scale the glut discount to at most
+three coins, subject to the existing crop-specific price floor. Business
+and agricultural entrepreneur levels start at 56 and 30 XP. The weekly
+harvest goal is 14. Existing currencies and saved XP require no migration.
+Run the economy and progression integration suites before device playtests.

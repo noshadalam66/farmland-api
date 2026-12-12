@@ -5,6 +5,20 @@ import pg from 'pg';
 import { FarmStore } from '../dist/farm.js';
 import { localCropPrices } from '../dist/economy.js';
 
+test('simulated harvest and glut stay inside the price band', () => {
+  const now = new Date('2026-07-12T12:00:00Z');
+  const town = { residents: 0, served: { jobs: 0 }, wellbeing: 50 };
+  const base = { wheat: 3, fruit: 11 };
+  const prices = (units) => localCropPrices(base, base, {
+    periodStart: '', periodEnd: '', revenue: 0, expenses: 0, refunds: 0,
+    sold: { wheat: units, fruit: units }, history: [],
+  }, town, { wheat: 0, fruit: 0 }, now);
+  assert.deepEqual(prices(0), { wheat: 3, fruit: 11 });
+  assert.deepEqual(prices(4), { wheat: 2, fruit: 10 });
+  assert.deepEqual(prices(8), { wheat: 2, fruit: 9 });
+  assert.deepEqual(prices(100), { wheat: 2, fruit: 8 });
+});
+
 test('market prices respond to established town demand within the per-crop band', () => {
   const base = { wheat: 3, fruit: 11 };
   const town = { residents: 12, served: { jobs: 8 }, wellbeing: 70 };

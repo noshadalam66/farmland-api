@@ -20,6 +20,12 @@ import type { RegionOption } from './terrain-sources.js';
 import type { createTerrainPreview } from './terrain-preview.js';
 import { registerWorldRoutes, type WorldStore } from './world.js';
 
+const analyticsEvents = [
+  'farm_opened', 'starter_parcel_acquired', 'first_plant', 'first_harvest', 'first_sale',
+  'terrain_opened', 'returned_day_1', 'returned_day_7', 'returned_day_30',
+  'frame_rate_under_25', 'frame_rate_25_to_44', 'frame_rate_45_plus', 'runtime_exception',
+] as const;
+
 type FarmServices = {
   store: Pick<FarmStore, 'load' | 'execute'>;
   leaderboard?: LeaderboardStore;
@@ -181,13 +187,13 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));
     if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks, services.terrainStorage);
-    farmApi.post<{ Body: { event: 'farm_opened'; platform: 'web' | 'android' | 'ios' } }>('/analytics', {
+    farmApi.post<{ Body: { event: typeof analyticsEvents[number]; platform: 'web' | 'android' | 'ios' } }>('/analytics', {
       bodyLimit: 256,
       attachValidation: true,
       schema: { body: {
         type: 'object', additionalProperties: false, required: ['event', 'platform'],
         properties: {
-          event: { const: 'farm_opened' },
+          event: { type: 'string', enum: analyticsEvents },
           platform: { enum: ['web', 'android', 'ios'] },
         },
       } },
