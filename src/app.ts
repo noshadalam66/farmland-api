@@ -10,7 +10,7 @@ import cors from '@fastify/cors';
 import Fastify from 'fastify';
 import { registerLeaderboardRoutes, type LeaderboardStore } from './leaderboard.js';
 import { townOrderKeys } from './town-orders.js';
-import { buildingKinds, townServiceActions } from './town.js';
+import { buildingKinds, townServiceActions, townZones } from './town.js';
 import { millActions } from './mill.js';
 import { animalSaleActions, animalSpecies } from './livestock.js';
 import { crops, type FarmCommand, type FarmStore } from './farm.js';
@@ -42,7 +42,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
@@ -51,6 +51,8 @@ const commandSchema = {
     orderDate: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' },
     townBuildingId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     townSite: { type: 'string', pattern: '^[a-z]+:[1-9][0-9]?$' },
+    townZone: { type: 'string', enum: townZones },
+    townRotation: { type: 'integer', enum: [0, 90, 180, 270] },
     building: { type: 'string', enum: buildingKinds },
     species: { type: 'string', enum: animalSpecies },
     parcelCode: { type: 'string', pattern: '^[0-3]-[0-3]$' },
@@ -74,7 +76,13 @@ const commandSchema = {
       else: { not: { required: ['townBuildingId'] } } },
     { if: { properties: { action: { const: 'build_town' } } },
       then: { required: ['building'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
-      else: { not: { anyOf: [{ required: ['building'] }, { required: ['townSite'] }] } } },
+      else: { not: { anyOf: [{ required: ['building'] }, { required: ['townRotation'] }] } } },
+    { if: { properties: { action: { const: 'zone_town_site' } } },
+      then: { required: ['townSite', 'townZone'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { required: ['townZone'] } } },
+    { if: { not: { properties: { action: { enum: ['build_town', 'zone_town_site'] } } } },
+      then: { not: { required: ['townSite'] } } },
+    { if: { required: ['townRotation'] }, then: { required: ['townSite'] } },
     { if: { properties: { action: { const: 'start_breeding' } } },
       then: { required: ['partnerId'] }, else: { not: { required: ['partnerId'] } } },
     { if: { properties: { action: { enum: ['collect_offspring', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] } } },

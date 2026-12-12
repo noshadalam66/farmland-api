@@ -49,17 +49,21 @@ const catalog: Record<BuildingKind, BuildingOption> = {
 const siteCounts: Record<Zone, number> = {
   residential: 10, commercial: 6, education: 5, healthcare: 6, industrial: 6, infrastructure: 14, recreation: 6,
 };
+export const townZones = ['default', ...(Object.keys(siteCounts) as Zone[])] as const;
+export type TownZone = Zone | 'default';
+export type TownZoning = Partial<Record<string, Zone>>;
+
 const bridgeSite = 'infrastructure:8';
 
-function citySites(buildings: TownBuilding[]) {
-  const occupied = new Map(buildings.filter((item) => item.site).map((item) => [item.site, item.kind]));
+function citySites(buildings: TownBuilding[], zoning: TownZoning) {
+  const occupied = new Map(buildings.filter((item) => item.site).map((item) => [item.site, item]));
   const connected = buildings.some((item) => item.kind === 'bridge');
   return (Object.entries(siteCounts) as [Zone, number][]).flatMap(([zone, count]) =>
     Array.from({ length: count }, (_, index) => {
       const site = `${zone}:${index + 1}`;
       const east = index >= Math.ceil(count / 2);
-      return { site, zone, district: east ? 'east' : 'west', connected: !east || connected || site === bridgeSite,
-        occupiedBy: occupied.get(site) ?? null, bridgeOnly: site === bridgeSite };
+      return { site, zone: zoning[site] ?? zone, baseZone: zone, district: east ? 'east' : 'west', connected: !east || connected || site === bridgeSite,
+        occupiedBy: occupied.get(site)?.kind ?? null, rotation: occupied.get(site)?.rotation ?? 0, bridgeOnly: site === bridgeSite };
     }));
 }
 
@@ -82,10 +86,10 @@ export function cityBudgetPaidExpression(day: string) {
 
 const residentIntervalSeconds = 60;
 
-export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string; tier?: number; upgradePrice?: number; assignedStaff?: number; staffLimit?: number; moveInAt?: string | null; site?: string | null };
+export type TownBuilding = { buildingId: string; kind: BuildingKind; builtAt: string; tier?: number; upgradePrice?: number; assignedStaff?: number; staffLimit?: number; moveInAt?: string | null; site?: string | null; rotation?: number };
 export type TownError = 'town_requires_expansion' | 'town_requires_road' | 'town_requires_cottage' | 'town_requires_road_extension' | 'town_requires_clinic' | 'town_requires_utilities' | 'town_building_limit' | 'town_requires_building' | 'town_requires_residents' | 'town_site_required' | 'town_site_invalid' | 'town_site_occupied' | 'town_site_disconnected' | 'city_budget_already_paid' | 'city_budget_empty' | 'town_service_not_found' | 'town_service_max_tier' | 'town_staff_unavailable' | 'town_staff_full' | 'town_staff_empty';
 
-const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind, 'site', site_code, 'tier', tier, 'assignedStaff', assigned_staff,
+const buildingJson = `jsonb_build_object('buildingId', building_id, 'kind', kind, 'site', site_code, 'rotation', rotation, 'tier', tier, 'assignedStaff', assigned_staff,
   'builtAt', to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) || CASE WHEN kind IN ('rowhouse', 'apartment') THEN jsonb_build_object(
     'moveInAt', to_char(move_in_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ELSE '{}'::jsonb END`;
@@ -99,7 +103,7 @@ function utilityHousingCapacity(capacities: Record<Service, number>) {
   return Math.min(capacities.water, capacities.power, capacities.wastewater);
 }
 
-export function townState(buildings: TownBuilding[], now: Date, paid = false) {
+export function townState(buildings: TownBuilding[], now: Date, paid = false, zoning: TownZoning = {}) {
   let residents = 0;
   let housingCapacity = 0;
   let nextArrival = Infinity;
@@ -149,7 +153,7 @@ export function townState(buildings: TownBuilding[], now: Date, paid = false) {
     .filter((service) => waitingApartments.length > 0 && capacities[service] < cityHousing);
   const assignedStaff = buildings.reduce((total, building) => total + (building.assignedStaff ?? 0), 0);
   return { buildings: buildings.map((building) => ({ ...building, upgradePrice: serviceUpgradePrice(building),
-    staffLimit: staffLimit(building) })), availableStaff: Math.max(0, residents - assignedStaff), sites: citySites(buildings), budget: cityOperatingBudget(buildings, now, paid),
+    staffLimit: staffLimit(building) })), availableStaff: Math.max(0, residents - assignedStaff), sites: citySites(buildings, zoning), zoning, budget: cityOperatingBudget(buildings, now, paid),
     waitingForCityBudget: !paid && waitingApartments.some((building) => Boolean(building.site)), missingCityServices, housingCapacity, residents, residentIntervalSeconds, catalog, capacities, served, wellbeing,
     cohorts, waitingHousingCapacity, missingMoveInServices,
     utilityHousingCapacity: utilityHousingCapacity(capacities),
@@ -201,11 +205,11 @@ export async function upgradeTownService(client: PoolClient, playerUid: string, 
     [playerUid, buildingId]);
 }
 
-export async function constructBuilding(client: PoolClient, playerUid: string, kind: BuildingKind, now: Date, site?: string) {
+export async function constructBuilding(client: PoolClient, playerUid: string, kind: BuildingKind, now: Date, site?: string, rotation = 0) {
   const { rows: [{ building }] } = await client.query<{ building: TownBuilding }>(
-    `INSERT INTO farm_town_buildings (player_uid, kind, built_at, site_code)
-     VALUES ($1, $2, $3, $4) RETURNING ${buildingJson} AS building`,
-    [playerUid, kind, now, site ?? null],
+    `INSERT INTO farm_town_buildings (player_uid, kind, built_at, site_code, rotation)
+     VALUES ($1, $2, $3, $4, $5) RETURNING ${buildingJson} AS building`,
+    [playerUid, kind, now, site ?? null, rotation],
   );
   return building;
 }
