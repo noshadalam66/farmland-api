@@ -470,3 +470,42 @@ disclosures. Verify crash delivery and consent on signed staging builds.
 The local dependency scan and infrastructure plan cover the repository
 baseline. Live delivery and the operator's security and privacy sign-offs
 need staging.
+
+## Launch Phase 2 automated staging checks
+
+Run the acceptance suite against the staging release candidate using
+the input variables for the Phase 18 session comparison and Phase 20 load
+runner above. Also supply `FARMLAND_STAGING_WEB_ORIGIN` equal to
+`WEB_ORIGIN` and the full deployed commits in
+`FARMLAND_CLIENT_REVISION`, `FARMLAND_API_REVISION`, and
+`FARMLAND_DB_REVISION`. Use the WebGL template committed in the client
+repository and publish at the root of the staging Web origin. Confirm the
+logged assumptions about launch peak and test accounts before running.
+
+```sh
+node test/launch-phase-two.mjs > launch-phase-two-evidence.json
+```
+
+The script checks the published WebGL page and its four assets, the
+three authenticated snapshots and Web CORS, and then reads at the
+configured load. It skips load if either preflight fails. The JSON
+includes supplied revision IDs, check outcomes, and load summaries
+without account state or credentials. The supplied IDs identify the
+candidate under review and should be confirmed against the deployment
+and signed build records. The asset smoke check validates HTTP headers
+and does not run the browser player. Troubleshoot a failed step by
+running the existing parity or load command separately in the test
+environment.
+
+Keep a separate staging acceptance record for checks that need people,
+devices, or cloud access. For each check record the candidate revision,
+platform and version, time, result, and evidence reference.
+
+| Check | Required evidence |
+| --- | --- |
+| Signed device builds | Android internal track, iOS test distribution, and WebGL player on the staging host |
+| Save handoff | Real sign-ins and changes from each platform, including reconnect, resume, and state comparison |
+| Client performance and balance | FPS and memory on the device matrix, terrain streaming, and a first-session playthrough |
+| Recovery and monitoring | Restore representative database and terrain, recover timers, and confirm notifications |
+| Diagnostics and deletion | Consent on and off, native crash flag delivery, and world and account deletion |
+| Sign-offs | Security, privacy, store and terrain licensing approval against the release candidate |
