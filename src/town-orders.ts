@@ -3,7 +3,7 @@ export type TownOrderKey = typeof townOrderKeys[number];
 
 export type TownOrderOutcome = TownOrderKey | `cancelled:${TownOrderKey}`;
 
-type Demand = { residents: number; served?: { jobs: number }; wellbeing?: number; buildings?: { kind: string }[] };
+type Demand = { networks?: { deliveryConnected: boolean }; residents: number; served?: { jobs: number }; wellbeing?: number; buildings?: { kind: string }[] };
 type Channel = 'retail' | 'wholesale' | 'export';
 type Offer = {
   item: string; quantity: number; reward: number; minimumResidents: number;
@@ -38,6 +38,7 @@ function dailyOffer(key: TownOrderKey, now: Date, town: Demand) {
   const jobs = town.served?.jobs ?? 0;
   const road = town.buildings?.some((building) => building.kind === 'road_extension') ?? false;
   const lockedReason = town.residents < offer.minimumResidents ? `Needs ${offer.minimumResidents} residents`
+    : offer.channel !== 'retail' && town.networks?.deliveryConnected === false ? 'Restore the west delivery road'
     : offer.channel === 'wholesale' && jobs < 3 ? 'Needs 3 staffed jobs'
     : offer.channel === 'export' && !road ? 'Needs a road extension'
     : offer.channel === 'export' && jobs < 4 ? 'Needs 4 staffed jobs' : null;

@@ -1,3 +1,4 @@
+import { townDistricts, townNetworkKinds } from './town-networks.js';
 import { coastalActions } from './regional.js';
 import type { FastifyInstance } from 'fastify';
 import type { AccountStore } from './account.js';
@@ -49,7 +50,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
+    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
@@ -60,6 +61,8 @@ const commandSchema = {
     townSite: { type: 'string', pattern: '^[a-z]+:[1-9][0-9]?$' },
     townZone: { type: 'string', enum: townZones },
     townRotation: { type: 'integer', enum: [0, 90, 180, 270] },
+    townNetworkKey: { type: 'string', enum: townDistricts.flatMap((district) => townNetworkKinds.map((kind) => `${district}:${kind}`)) },
+    townNetworkOpen: { type: 'boolean' },
     building: { type: 'string', enum: buildingKinds },
     species: { type: 'string', enum: animalSpecies },
     parcelCode: { type: 'string', pattern: '^[0-3]-[0-3]$' },
@@ -89,6 +92,9 @@ const commandSchema = {
       else: { not: { required: ['townZone'] } } },
     { if: { not: { properties: { action: { enum: ['build_town', 'zone_town_site'] } } } },
       then: { not: { required: ['townSite'] } } },
+    { if: { properties: { action: { const: 'set_town_network' } } },
+      then: { required: ['townNetworkKey', 'townNetworkOpen'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { anyOf: [{ required: ['townNetworkKey'] }, { required: ['townNetworkOpen'] }] } } },
     { if: { required: ['townRotation'] }, then: { required: ['townSite'] } },
     { if: { properties: { action: { const: 'start_breeding' } } },
       then: { required: ['partnerId'] }, else: { not: { required: ['partnerId'] } } },

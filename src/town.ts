@@ -1,3 +1,4 @@
+import { roadAccess, townNetworkState, type TownDistrict, type TownNetworks } from './town-networks.js';
 import type { PoolClient } from 'pg';
 
 export const buildingKinds = ['road', 'cottage', 'water_tower', 'workshop', 'school', 'clinic', 'road_extension',
@@ -62,7 +63,7 @@ function citySites(buildings: TownBuilding[], zoning: TownZoning) {
     Array.from({ length: count }, (_, index) => {
       const site = `${zone}:${index + 1}`;
       const east = index >= Math.ceil(count / 2);
-      return { site, zone: zoning[site] ?? zone, baseZone: zone, district: east ? 'east' : 'west', connected: !east || connected || site === bridgeSite,
+      return { site, zone: zoning[site] ?? zone, baseZone: zone, district: (east ? 'east' : 'west') as TownDistrict, connected: !east || connected || site === bridgeSite,
         occupiedBy: occupied.get(site)?.kind ?? null, rotation: occupied.get(site)?.rotation ?? 0, bridgeOnly: site === bridgeSite };
     }));
 }
@@ -103,20 +104,30 @@ function utilityHousingCapacity(capacities: Record<Service, number>) {
   return Math.min(capacities.water, capacities.power, capacities.wastewater);
 }
 
-export function townState(buildings: TownBuilding[], now: Date, paid = false, zoning: TownZoning = {}) {
+export function townState(buildings: TownBuilding[], now: Date, paid = false, zoning: TownZoning = {}, networkSettings: TownNetworks = {}) {
   let residents = 0;
   let housingCapacity = 0;
   let nextArrival = Infinity;
   let waitingHousingCapacity = 0;
   const cohorts = { cottage: 0, rowhouse: 0, apartment: 0 };
   const capacities: Record<Service, number> = { water: 0, power: 0, wastewater: 0, jobs: 0, education: 0, health: 0, recreation: 0, safety: 0, retail: 0 };
+  const sites = citySites(buildings, zoning);
+  const siteDistricts = new Map(sites.map((site) => [site.site, site.district]));
+  const road = buildings.some((building) => building.kind === 'road');
+  const bridge = buildings.some((building) => building.kind === 'bridge');
+  const usingNetworkControls = Object.keys(networkSettings).length > 0;
+  const coverage = { west: { demand: 0, residents: 0 }, east: { demand: 0, residents: 0 } };
   for (const building of buildings) {
     const { housing, service, capacity } = catalog[building.kind];
-    if (building.kind === 'utility_hub') {
-      capacities.water += 16;
-      capacities.power += 16;
+    const district = building.site ? siteDistricts.get(building.site) ?? 'west' : 'west';
+    if (!usingNetworkControls || roadAccess(networkSettings, district, road, bridge)) {
+      if (building.kind === 'utility_hub') {
+        capacities.water += 16;
+        capacities.power += 16;
+      }
+      if (service && capacity) capacities[service] += capacity + (building.tier === 2 ? Math.ceil(capacity / 2) : 0) + 2 * (building.assignedStaff ?? 0);
     }
-    if (service && capacity) capacities[service] += capacity + (building.tier === 2 ? Math.ceil(capacity / 2) : 0) + 2 * (building.assignedStaff ?? 0);
+    coverage[district].demand += housing;
     housingCapacity += housing;
     if (building.kind === 'cottage' || building.kind === 'rowhouse' || building.kind === 'apartment') {
       if (building.moveInAt === null) {
@@ -127,17 +138,25 @@ export function townState(buildings: TownBuilding[], now: Date, paid = false, zo
       const elapsedSeconds = (now.getTime() - moveInAt) / 1000;
       const occupants = Math.min(housing, Math.max(0, Math.floor(elapsedSeconds / residentIntervalSeconds)));
       residents += occupants;
+      coverage[district].residents += occupants;
       cohorts[building.kind] += occupants;
       if (occupants < housing) nextArrival = Math.min(nextArrival, moveInAt + (occupants + 1) * residentIntervalSeconds * 1000);
     }
   }
+  const networks = townNetworkState(networkSettings, road, bridge, coverage, capacities);
+  const connectedUtility = (kind: 'water' | 'power' | 'wastewater') => usingNetworkControls
+    ? networks.districts.reduce((total, district) => total + Math.min(district.services.jobs.demand, district.utilities[kind].supplied), 0)
+    : Math.min(residents, capacities[kind]);
+  const connectedService = (kind: 'jobs' | 'health' | 'education') => usingNetworkControls
+    ? networks.districts.reduce((total, district) => total + district.services[kind].supplied, 0)
+    : Math.min(residents, capacities[kind]);
   const served = {
-    water: Math.min(residents, capacities.water),
-    power: Math.min(residents, capacities.power),
-    wastewater: Math.min(residents, capacities.wastewater),
-    jobs: Math.min(residents, capacities.jobs),
-    education: Math.min(residents, capacities.education),
-    health: Math.min(residents, capacities.health),
+    water: connectedUtility('water'),
+    power: connectedUtility('power'),
+    wastewater: connectedUtility('wastewater'),
+    jobs: connectedService('jobs'),
+    education: connectedService('education'),
+    health: connectedService('health'),
     recreation: Math.min(residents, capacities.recreation),
     safety: Math.min(residents, capacities.safety),
     retail: Math.min(residents, capacities.retail),
@@ -153,7 +172,7 @@ export function townState(buildings: TownBuilding[], now: Date, paid = false, zo
     .filter((service) => waitingApartments.length > 0 && capacities[service] < cityHousing);
   const assignedStaff = buildings.reduce((total, building) => total + (building.assignedStaff ?? 0), 0);
   return { buildings: buildings.map((building) => ({ ...building, upgradePrice: serviceUpgradePrice(building),
-    staffLimit: staffLimit(building) })), availableStaff: Math.max(0, residents - assignedStaff), sites: citySites(buildings, zoning), zoning, budget: cityOperatingBudget(buildings, now, paid),
+    staffLimit: staffLimit(building) })), availableStaff: Math.max(0, residents - assignedStaff), sites, zoning, networks, budget: cityOperatingBudget(buildings, now, paid),
     waitingForCityBudget: !paid && waitingApartments.some((building) => Boolean(building.site)), missingCityServices, housingCapacity, residents, residentIntervalSeconds, catalog, capacities, served, wellbeing,
     cohorts, waitingHousingCapacity, missingMoveInServices,
     utilityHousingCapacity: utilityHousingCapacity(capacities),
@@ -164,12 +183,17 @@ export function constructionPrice(kind: BuildingKind, town: ReturnType<typeof to
   if (!expansionOwned) return 'town_requires_expansion';
   const option = catalog[kind];
   if (!siteCode && option.requiresSite) return 'town_site_required';
+  let district: TownDistrict = 'west';
   if (siteCode) {
     const site = town.sites.find((entry) => entry.site === siteCode);
     if (!site || site.zone !== option.zone || site.bridgeOnly !== (kind === 'bridge')) return 'town_site_invalid';
     if (site.occupiedBy !== null) return 'town_site_occupied';
     if (!site.connected) return 'town_site_disconnected';
+    district = site.district;
   }
+  if (kind !== 'road' && kind !== 'bridge' && Object.keys(town.networks.settings).length > 0 &&
+      !town.networks.districts.find((network) => network.district === district)?.road.connected)
+    return 'town_site_disconnected';
   if (option.requires && !town.buildings.some((building) => building.kind === option.requires)) {
     if (option.requires === 'road_extension') return 'town_requires_road_extension';
     if (option.requires === 'clinic') return 'town_requires_clinic';
@@ -215,22 +239,28 @@ export async function constructBuilding(client: PoolClient, playerUid: string, k
 }
 
 
-export async function activateTownHousing(client: PoolClient, playerUid: string, buildings: TownBuilding[], now: Date, paid: boolean) {
-  const town = townState(buildings, now, paid);
+export async function activateTownHousing(client: PoolClient, playerUid: string, buildings: TownBuilding[], now: Date, paid: boolean, networkSettings: TownNetworks = {}) {
+  const town = townState(buildings, now, paid, {}, networkSettings);
   if (!town.waitingHousingCapacity || town.housingCapacity > town.utilityHousingCapacity) return buildings;
 
   const eligible = [
     ...(town.missingMoveInServices.length === 0 ? ['rowhouse'] : []),
     ...(town.missingCityServices.length === 0 ? ['apartment'] : []),
   ];
-  if (eligible.length === 0) return buildings;
+  const districts = new Map(town.sites.map((site) => [site.site, site.district]));
+  const usingNetworkControls = Object.keys(networkSettings).length > 0;
+  const moving = new Set(buildings.filter((building) => {
+    if (!eligible.includes(building.kind) || building.moveInAt !== null ||
+        (building.kind === 'apartment' && building.site && !paid)) return false;
+    if (!usingNetworkControls) return true;
+    const district = town.networks.districts.find((entry) =>
+      entry.district === (building.site ? districts.get(building.site) ?? 'west' : 'west'));
+    return district?.road.connected && Object.values(district.utilities).every((utility) => utility.shortfall === 0);
+  }).map((building) => building.buildingId));
+  if (!moving.size) return buildings;
   await client.query(
-    `UPDATE farm_town_buildings SET move_in_at = $2 WHERE player_uid = $1 AND kind = ANY($3)
-      AND move_in_at IS NULL AND (kind <> 'apartment' OR site_code IS NULL OR $4)`,
-    [playerUid, now, eligible, paid],
+    'UPDATE farm_town_buildings SET move_in_at = $2 WHERE player_uid = $1 AND building_id = ANY($3::uuid[])',
+    [playerUid, now, [...moving]],
   );
-  return buildings.map((building) => eligible.includes(building.kind) && building.moveInAt === null
-    && (building.kind !== 'apartment' || !building.site || paid)
-    ? { ...building, moveInAt: now.toISOString() }
-    : building);
+  return buildings.map((building) => moving.has(building.buildingId) ? { ...building, moveInAt: now.toISOString() } : building);
 }
