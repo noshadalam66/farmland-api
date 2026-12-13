@@ -535,3 +535,28 @@ both credentials. Keep email, codes and credentials out of evidence
 and logs. Code validity is ten minutes, with a 60-second resend pause,
 a five-send UTC daily limit, and five attempts per code. Existing clients
 need the verification screen before this option is enabled publicly.
+
+## Rewarded ad purchases
+
+Apply database migration `000069` before enabling rewarded ads. Configure
+distinct Android and iOS rewarded ad units in AdMob with a reward amount of
+`1` and the HTTPS server-side verification callback
+`https://<api-host>/v1/ads/admob/callback`. Set both
+`ADMOB_ANDROID_REWARDED_UNIT` and `ADMOB_IOS_REWARDED_UNIT`, or supply
+`workload.rewarded_ads.android_unit` and `workload.rewarded_ads.ios_unit`
+in Terraform. The API verifies the original signed query using Google's
+public keys and never grants credit based on a Unity callback. Keep the
+callback query intact through the ingress. Avoid exporting the callback
+query into general-purpose logs.
+
+One offer per account remains available for seven days. A purchase offer
+requires an eligible action and insufficient coins. The server rechecks the
+item, price, and prerequisites on redemption. A sponsored purchase keeps
+the wallet balance unchanged and has an audit record in `farm_reward_offers`.
+The coin bundle grants 25 coins after three verified ads, limited to three
+bundle claims per UTC day. Canceling an offer discards its accumulated views.
+
+Direct ad redemption covers seed planting, parcels, livestock, factories and
+production facilities, selected farm equipment, and town construction.
+Consumable operations with refundable coin balances, such as prepaying a
+crop queue, can use coins from the bundle instead.

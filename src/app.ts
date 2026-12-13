@@ -1,3 +1,4 @@
+import { AdMobVerifier, type RewardedAds } from './rewarded-ads.js';
 import type { EmailIdentity, EmailVerification } from './email-verification.js';
 import { townDistricts, townNetworkKinds } from './town-networks.js';
 import { coastalActions } from './regional.js';
@@ -40,6 +41,7 @@ type FarmServices = {
   profileStore?: ProfileStore;
   accountStore?: AccountStore;
   emailVerification?: EmailVerification;
+  rewardedAds?: RewardedAds;
   registerPublicAuth?: (app: FastifyInstance) => void;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
@@ -155,6 +157,17 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
   });
   if (!services) return app;
   services.registerPublicAuth?.(app);
+  const rewards = services.rewardedAds;
+  if (rewards) {
+    const verifier = new AdMobVerifier();
+    app.get('/v1/ads/admob/callback', async (request, reply) => {
+      const verified = await verifier.verify(request.raw.url ?? '');
+      if (!verified) return reply.code(403).send();
+      if (verified.view) await rewards.record(verified.view, verified.transaction, verified.unit);
+      return reply.code(200).send();
+    });
+  }
+
 
   if (webOrigin) app.register(cors, { origin: webOrigin, methods: ['GET', 'HEAD', 'POST', 'PUT'], exposedHeaders: ['X-Request-Id'] });
 
@@ -234,6 +247,31 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       request.log.info({ event: 'opt_in_client_event', name: request.body.event, platform: request.body.platform });
       return reply.code(204).send();
     });
+    if (rewards) {
+      farmApi.get('/farm/rewards', async (request) => ({ offer: await rewards.status(request.playerUid) }));
+      farmApi.post<{ Body: { purchase: FarmCommand | null } }>('/farm/rewards', {
+        schema: { body: { type: 'object', required: ['purchase'], additionalProperties: false,
+          properties: { purchase: { anyOf: [commandSchema, { type: 'null' }] } } } },
+      }, async (request, reply) => {
+        const offer = await rewards.start(request.playerUid, request.body.purchase);
+        return offer ? { offer } : reply.code(409).send();
+      });
+      farmApi.post<{ Params: { id: string }; Body: { platform: 'android' | 'ios' } }>('/farm/rewards/:id/watch', {
+        schema: { body: { type: 'object', required: ['platform'], additionalProperties: false,
+          properties: { platform: { type: 'string', enum: ['android', 'ios'] } } } },
+      }, async (request, reply) => {
+        const ticket = await rewards.watch(request.playerUid, request.params.id, request.body.platform);
+        return ticket ?? reply.code(409).send();
+      });
+      farmApi.post<{ Params: { id: string } }>('/farm/rewards/:id/claim', async (request, reply) => {
+        const claimed = await rewards.claim(request.playerUid, request.params.id);
+        return reply.code(claimed ? 204 : 409).send();
+      });
+      farmApi.post<{ Params: { id: string } }>('/farm/rewards/:id/cancel', async (request, reply) => {
+        await rewards.cancel(request.playerUid, request.params.id);
+        return reply.code(204).send();
+      });
+    }
     farmApi.get('/farm', async (request) => {
       const farm = await services.store.load(request.playerUid);
       return { ...farm, returnSummary: farmReturnSummary(farm) };

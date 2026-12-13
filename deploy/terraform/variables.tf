@@ -28,6 +28,10 @@ variable "workload" {
       api_key     = string
       auth_domain = string
     }))
+    rewarded_ads = optional(object({
+      android_unit = string
+      ios_unit     = string
+    }))
     email_verification = optional(object({
       from                     = string
       challenge_secret_id      = string

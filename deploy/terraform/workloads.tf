@@ -80,6 +80,16 @@ resource "google_cloud_run_v2_service" "api" {
         }
       }
       dynamic "env" {
+        for_each = each.value.rewarded_ads == null ? {} : {
+          ADMOB_ANDROID_REWARDED_UNIT = each.value.rewarded_ads.android_unit
+          ADMOB_IOS_REWARDED_UNIT     = each.value.rewarded_ads.ios_unit
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
         for_each = each.value.native_sign_in == null ? {} : {
           NATIVE_FIREBASE_API_KEY     = each.value.native_sign_in.api_key
           NATIVE_FIREBASE_AUTH_DOMAIN = each.value.native_sign_in.auth_domain
