@@ -2,6 +2,27 @@ locals {
   workloads = var.workload == null ? {} : { active = var.workload }
 }
 
+locals {
+  email_verification = try(var.workload.email_verification, null)
+  email_verification_secrets = local.email_verification == null ? {} : {
+    EMAIL_VERIFICATION_KEY = {
+      id      = local.email_verification.challenge_secret_id
+      version = local.email_verification.challenge_secret_version
+    }
+    EMAIL_VERIFICATION_RESEND_KEY = {
+      id      = local.email_verification.resend_secret_id
+      version = local.email_verification.resend_secret_version
+    }
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "email_verification" {
+  for_each  = local.email_verification_secrets
+  secret_id = each.value.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runtime.email}"
+}
+
 resource "google_cloud_run_v2_service" "api" {
   for_each             = local.workloads
   name                 = "${local.name}-api"
@@ -99,6 +120,25 @@ resource "google_cloud_run_v2_service" "api" {
           }
         }
       }
+      dynamic "env" {
+        for_each = local.email_verification == null ? [] : [local.email_verification.from]
+        content {
+          name  = "EMAIL_VERIFICATION_FROM"
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = local.email_verification_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value.id
+              version = env.value.version
+            }
+          }
+        }
+      }
       env {
         name = "DATABASE_URL"
         value_source {
@@ -115,7 +155,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_iam_member.database_url, google_storage_bucket_iam_member.terrain_runtime, google_secret_manager_secret_iam_member.terrain_cdn]
+  depends_on = [google_secret_manager_secret_iam_member.database_url, google_storage_bucket_iam_member.terrain_runtime, google_secret_manager_secret_iam_member.terrain_cdn, google_secret_manager_secret_iam_member.email_verification]
 }
 
 resource "google_cloud_run_v2_job" "terrain" {

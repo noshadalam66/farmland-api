@@ -1,3 +1,4 @@
+import type { EmailIdentity, EmailVerification } from './email-verification.js';
 import { townDistricts, townNetworkKinds } from './town-networks.js';
 import { coastalActions } from './regional.js';
 import type { FastifyInstance } from 'fastify';
@@ -38,6 +39,7 @@ type FarmServices = {
   worldStore?: WorldStore;
   profileStore?: ProfileStore;
   accountStore?: AccountStore;
+  emailVerification?: EmailVerification;
   registerPublicAuth?: (app: FastifyInstance) => void;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;
@@ -45,7 +47,7 @@ type FarmServices = {
   terrainRegions?: RegionOption[];
   terrainPreview?: ReturnType<typeof createTerrainPreview>;
   checkReady?: () => Promise<void>;
-  verifyToken: (token: string) => Promise<{ uid: string; auth_time?: number }>;
+  verifyToken: (token: string) => Promise<EmailIdentity & { auth_time?: number }>;
 };
 
 const commandSchema = {
@@ -160,6 +162,9 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
     registerTerrainDownload(app, services.terrainRoot, services.terrainLinks);
 
   app.register(async (farmApi) => {
+    const emailVerification = services.emailVerification;
+    const emailPath = '/v1/account/email-verification';
+    farmApi.decorateRequest('emailIdentity', null);
     farmApi.addHook('preHandler', async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
       const token = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '')?.[1];
@@ -167,17 +172,32 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
       try {
         const player = await services.verifyToken(token);
         request.playerUid = player.uid;
+        request.emailIdentity = player;
         if (request.routeOptions.url === '/v1/account/delete' && request.method === 'POST') {
           if (!player.auth_time || Date.now() / 1000 - player.auth_time > 300)
             return reply.code(403).send({ code: 'recent_sign_in_required' });
         } else if (services.accountStore && await services.accountStore.erased(player.uid)) {
           return reply.code(401).send({ code: 'unauthorized' });
+        } else if (emailVerification && !request.routeOptions.url?.startsWith(emailPath) &&
+            !await emailVerification.verified(player)) {
+          return reply.code(403).send({ code: 'email_verification_required' });
         }
       } catch {
         return reply.code(401).send({ code: 'unauthorized' });
       }
     });
     farmApi.decorateRequest('playerUid', '');
+    if (emailVerification) {
+      farmApi.get('/account/email-verification', async (request, reply) =>
+        reply.code(await emailVerification.verified(request.emailIdentity!) ? 204 : 409).send());
+      farmApi.post('/account/email-verification/send', async (request, reply) =>
+        reply.code(await emailVerification.request(request.emailIdentity!)).send());
+      farmApi.post<{ Body: { code: string } }>('/account/email-verification/confirm', {
+        schema: { body: { type: 'object', additionalProperties: false, required: ['code'],
+          properties: { code: { type: 'string', pattern: '^[0-9]{6}$' } } } },
+      }, async (request, reply) =>
+        reply.code(await emailVerification.confirm(request.emailIdentity!, request.body.code) ? 204 : 409).send());
+    }
     if (services.accountStore) {
       const account = services.accountStore;
       farmApi.post('/account/delete', {
@@ -237,5 +257,6 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
 declare module 'fastify' {
   interface FastifyRequest {
     playerUid: string;
+    emailIdentity: EmailIdentity | null;
   }
 }
