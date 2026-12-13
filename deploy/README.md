@@ -397,3 +397,14 @@ three coins, subject to the existing crop-specific price floor. Business
 and agricultural entrepreneur levels start at 56 and 30 XP. The weekly
 harvest goal is 14. Existing currencies and saved XP require no migration.
 Run the economy and progression integration suites before device playtests.
+
+## Phase 28 town networks
+
+Apply migration 000066 before deploying the API. Network settings are
+saved with the farm revision. Farms without network edits retain the
+existing shared capacity behavior. Once edited, a closed road isolates
+its district, an east connection needs the west route and the bridge,
+and interruption of the west route blocks wholesale and export delivery.
+Utilities allocate connected supply to West and then East and show the
+remaining housing shortfall. Education, healthcare, and jobs use the
+same district allocation order against current residents.

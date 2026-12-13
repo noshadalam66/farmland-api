@@ -77,7 +77,7 @@ async function snapshot(session) {
     revision, inventory, wallet, plot: stablePlot(plot), starterParcel,
     expansion: expansion ? { ...expansion, plot: stablePlot(expansion.plot) } : expansion,
     livestock, mill, bakery, industry,
-    town: { buildings: town?.buildings, zoning: town?.zoning },
+    town: { buildings: town?.buildings, zoning: town?.zoning, networks: town?.networks?.settings },
     coastal: coastal ? {
       fishedToday: coastal.fishedToday,
       shellfishOwned: coastal.shellfishOwned,
