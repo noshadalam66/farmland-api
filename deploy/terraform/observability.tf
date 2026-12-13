@@ -112,3 +112,76 @@ resource "google_logging_metric" "client_usage" {
 
   depends_on = [google_project_service.enabled]
 }
+
+resource "google_logging_metric" "api_latency" {
+  for_each        = local.workloads
+  name            = "${local.name}-api-latency"
+  filter          = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api[each.key].name}\" AND jsonPayload.event=\"api_request\" AND jsonPayload.route=~\"^/v1/\" AND jsonPayload.durationMs:*"
+  value_extractor = "EXTRACT(jsonPayload.durationMs)"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "DISTRIBUTION"
+    unit        = "ms"
+  }
+
+  bucket_options {
+    explicit_buckets {
+      bounds = [10, 25, 50, 100, 200, 350, 500, 750, 1000, 2000, 5000, 15000]
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_logging_metric" "api_server_errors" {
+  for_each = local.workloads
+  name     = "${local.name}-api-server-errors"
+  filter   = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api[each.key].name}\" AND jsonPayload.event=\"api_request\" AND jsonPayload.route=~\"^/v1/\" AND jsonPayload.status>=500"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_monitoring_alert_policy" "api_degradation" {
+  for_each              = length(var.notification_channels) > 0 ? local.workloads : {}
+  display_name          = "${local.name} gameplay API degradation"
+  combiner              = "OR"
+  notification_channels = var.notification_channels
+
+  conditions {
+    display_name = "API p95 latency above 500 ms"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.api_latency[each.key].name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 500
+      duration        = "300s"
+
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_PERCENTILE_95"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "At least 20 API server errors per minute"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.api_server_errors[each.key].name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 19
+      duration        = "300s"
+
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+}

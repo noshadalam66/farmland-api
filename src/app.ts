@@ -25,6 +25,11 @@ const analyticsEvents = [
   'farm_opened', 'starter_parcel_acquired', 'first_plant', 'first_harvest', 'first_sale',
   'terrain_opened', 'returned_day_1', 'returned_day_7', 'returned_day_30',
   'frame_rate_under_25', 'frame_rate_25_to_44', 'frame_rate_45_plus', 'runtime_exception',
+  'account_created', 'world_requested', 'native_crash',
+  'session_reached_1m', 'session_reached_5m', 'session_reached_15m',
+  'unity_memory_under_256m', 'unity_memory_256_to_511m', 'unity_memory_512m_plus',
+  'farm_load_under_2s', 'farm_load_2_to_7s', 'farm_load_8s_plus',
+  'terrain_load_under_2s', 'terrain_load_2_to_7s', 'terrain_load_8s_plus',
 ] as const;
 
 type FarmServices = {
@@ -204,7 +209,8 @@ export function createApp(services?: FarmServices, webOrigin?: string) {
         },
       } },
     }, async (request, reply) => {
-      if (request.validationError) return reply.code(400).send({ code: 'invalid_analytics_event' });
+      if (request.validationError || request.body.event === 'native_crash' && request.body.platform === 'web')
+        return reply.code(400).send({ code: 'invalid_analytics_event' });
       request.log.info({ event: 'opt_in_client_event', name: request.body.event, platform: request.body.platform });
       return reply.code(204).send();
     });

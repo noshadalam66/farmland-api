@@ -445,3 +445,28 @@ feed and milk, dairy production, town growth, and a retail contract
 against one wallet. It advances fixture timers in SQL to keep the scenario
 repeatable. Live balance playtests should still measure actual waiting
 times, cash flow, and progression on supported devices.
+
+## Phase 30 release monitoring and diagnostics
+
+The existing client-usage metric now includes registration, accepted world
+requests, foreground session thresholds, first farm and terrain loads,
+Unity memory bands, and Android and iOS crash flags. The API rejects
+unknown events and extra fields, including crash timestamps and stacks.
+Crash flags are best-effort observations from opted-in sessions. They
+provide a count, with coverage limited to OS-supported crash delivery.
+
+Phase 30 adds gameplay API duration distributions and server-error counts.
+The notification policy opens an incident after five minutes of p95 latency
+above 500 ms or at least 20 server errors per minute. Health and readiness
+retain separate checks. Deploy with the intended notification channels.
+Verify metric ingestion with staging traffic, exercise notification
+delivery with a test policy, and record the incident and recovery times.
+Use the built-in Cloud Run metrics for errors generated before the app.
+
+Before final sign-off, verify environment-specific Firebase and Maps keys,
+private database connectivity, token rejection, authorization for terrain
+and account operations, log retention, and the downloadable privacy
+disclosures. Verify crash delivery and consent on signed staging builds.
+The local dependency scan and infrastructure plan cover the repository
+baseline. Live delivery and the operator's security and privacy sign-offs
+need staging.
