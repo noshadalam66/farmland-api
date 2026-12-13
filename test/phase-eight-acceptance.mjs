@@ -66,7 +66,7 @@ async function snapshot(session) {
     }
   }
   const { revision, inventory, wallet, plot, starterParcel, expansion, livestock,
-    mill, bakery, industry, town, coastal } = farm;
+    mill, bakery, industry, town, coastal, regionalAdaptation } = farm;
   // Crop condition and town projections can change between reads without a write.
   const stablePlot = (field) => {
     if (!field) return field;
@@ -78,6 +78,7 @@ async function snapshot(session) {
     expansion: expansion ? { ...expansion, plot: stablePlot(expansion.plot) } : expansion,
     livestock, mill, bakery, industry,
     town: { buildings: town?.buildings, zoning: town?.zoning, networks: town?.networks?.settings },
+    regionalAdaptation: regionalAdaptation ? { code: regionalAdaptation.code, owned: regionalAdaptation.owned } : null,
     coastal: coastal ? {
       fishedToday: coastal.fishedToday,
       shellfishOwned: coastal.shellfishOwned,

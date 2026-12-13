@@ -408,3 +408,40 @@ and interruption of the west route blocks wholesale and export delivery.
 Utilities allocate connected supply to West and then East and show the
 remaining housing shortfall. Education, healthcare, and jobs use the
 same district allocation order against current residents.
+
+## Phase 29 terrain coverage and regional balance
+
+The example catalog adds Half Moon Bay and the west shore of Folsom Lake.
+Prepare the source files alongside the deployed catalog. The elevations
+are 1/3 arc-second USGS 3DEP and the water polygons are Census TIGER/Line
+Area Water. Both sources are U.S. public domain. The catalog records the
+source releases and credits.
+
+```sh
+mkdir -p half-moon-bay/water folsom-lake/water
+dem=https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=30 gdal_translate \
+  -projwin -122.49 37.51 -122.38 37.43 -co COMPRESS=DEFLATE \
+  "/vsicurl/$dem/n38w123/USGS_13_n38w123_20220810.tif" half-moon-bay/elevation.tif
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=30 gdal_translate \
+  -projwin -121.19 38.75 -121.08 38.66 -co COMPRESS=DEFLATE \
+  "/vsicurl/$dem/n39w122/USGS_13_n39w122_20250520.tif" folsom-lake/elevation.tif
+water=https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER
+curl -fL "$water/tl_2024_06081_areawater.zip" -o half-moon-bay/water.zip
+unzip half-moon-bay/water.zip -d half-moon-bay/water
+curl -fL "$water/tl_2024_06067_areawater.zip" -o folsom-lake/water.zip
+unzip folsom-lake/water.zip -d folsom-lake/water
+```
+
+Apply migration 000067 before deploying the Phase 29 API. Expanded farms
+can buy one protective upgrade per supported biome. The upgrade removes
+the simulated hazard's growth penalty for subsequent planting. Existing
+timers, base biome and season effects, and coastal activity closures
+continue to use their own rules. Regional specialty crops have two extra
+units of daily market demand within existing crop price bounds.
+
+The regional balance integration scenario runs crop harvest, livestock
+feed and milk, dairy production, town growth, and a retail contract
+against one wallet. It advances fixture timers in SQL to keep the scenario
+repeatable. Live balance playtests should still measure actual waiting
+times, cash flow, and progression on supported devices.
