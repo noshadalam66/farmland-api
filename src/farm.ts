@@ -433,7 +433,27 @@ export class FarmStore {
     }
   }
 
-  private async executeLocked(client: PoolClient, playerUid: string, command: FarmCommand): Promise<CommandResult> {
+  // Probe the exact command under the farm lock and roll back all changes, including its receipt.
+  async quoteRewardPurchase(client: PoolClient, uid: string, command: FarmCommand) {
+    const original = await this.executeRewardPurchase(client, uid, command, 0, true);
+    if (original.ok || original.code !== 'insufficient_coins') return null;
+    const probeFunding = 100_000;
+    const probe = await this.executeRewardPurchase(client, uid, command, probeFunding, true);
+    if (!probe.ok) return null;
+    const cost = original.state.wallet.coins + probeFunding - probe.state.wallet.coins;
+    return Number.isSafeInteger(cost) && cost > 0 && cost <= probeFunding ? cost : null;
+  }
+
+  async executeRewardPurchase(client: PoolClient, uid: string, command: FarmCommand, funding: number, preview = false) {
+    await client.query('SAVEPOINT reward_purchase');
+    if (funding) await client.query('UPDATE starter_farms SET coins = coins + $2 WHERE player_uid = $1', [uid, funding]);
+    const result = await this.executeLocked(client, uid, command, funding > 0);
+    if (preview || !result.ok) await client.query('ROLLBACK TO SAVEPOINT reward_purchase');
+    await client.query('RELEASE SAVEPOINT reward_purchase');
+    return result;
+  }
+
+  private async executeLocked(client: PoolClient, playerUid: string, command: FarmCommand, sponsored = false): Promise<CommandResult> {
     const seedBatchId = command.commandId.toLowerCase();
     await client.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned, progression_gates) VALUES ($1, false, true) ON CONFLICT DO NOTHING', [playerUid]);
     const { rows: [farm] } = await client.query<FarmRow>(
@@ -1195,7 +1215,7 @@ export class FarmStore {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING farm_progression_event(action) AS track`,
       [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null, parcelCode, command.industryCode ?? null, command.townSite ?? null, budgetPeriod, claimedSeason, questPeriod, townBuildingId, command.townZone ?? null, command.townRotation ?? 0, networkKey, networkOpen],
     );
-    if (reason) {
+    if (reason && !sponsored) {
       await client.query(
         `INSERT INTO farm_wallet_entries (player_uid, command_id, reason, coin_delta, balance_after, created_at)
          VALUES ($1, $2, $3, $4, $5, $6)`,

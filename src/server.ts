@@ -1,3 +1,4 @@
+import { RewardedAds } from './rewarded-ads.js';
 import { EmailVerification, resendEmailSender } from './email-verification.js';
 import { registerNativeAuth } from './native-auth.js';
 import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
@@ -35,15 +36,27 @@ const emailVerification = pool && EMAIL_VERIFICATION_KEY && EMAIL_VERIFICATION_R
     resendEmailSender(EMAIL_VERIFICATION_RESEND_KEY, EMAIL_VERIFICATION_FROM)) : undefined;
 const terrainStorage = process.env.TERRAIN_STORAGE_BUCKET
   ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined;
+const farms = pool ? new FarmStore(pool, TERRAIN_ROOT, sources) : undefined;
+const { ADMOB_ANDROID_REWARDED_UNIT, ADMOB_IOS_REWARDED_UNIT } = process.env;
+const rewardedUnit = /^ca-app-pub-\d{16}\/\d{10}$/;
+const rewardedAds = ADMOB_ANDROID_REWARDED_UNIT || ADMOB_IOS_REWARDED_UNIT
+  ? (() => {
+    if (!pool || !farms || !ADMOB_ANDROID_REWARDED_UNIT || !ADMOB_IOS_REWARDED_UNIT ||
+        !rewardedUnit.test(ADMOB_ANDROID_REWARDED_UNIT) || !rewardedUnit.test(ADMOB_IOS_REWARDED_UNIT) ||
+        ADMOB_ANDROID_REWARDED_UNIT === ADMOB_IOS_REWARDED_UNIT)
+      throw new Error('Set the database and distinct Android and iOS AdMob rewarded ad units.');
+    return new RewardedAds(pool, farms, { android: ADMOB_ANDROID_REWARDED_UNIT, ios: ADMOB_IOS_REWARDED_UNIT });
+  })() : undefined;
 const { NATIVE_FIREBASE_API_KEY, NATIVE_FIREBASE_AUTH_DOMAIN } = process.env;
-const services = pool && FIREBASE_PROJECT_ID ? {
+const services = pool && farms && FIREBASE_PROJECT_ID ? {
   registerPublicAuth: NATIVE_FIREBASE_API_KEY && NATIVE_FIREBASE_AUTH_DOMAIN
     ? (app: import('fastify').FastifyInstance) => registerNativeAuth(app, pool, {
       apiKey: NATIVE_FIREBASE_API_KEY, authDomain: NATIVE_FIREBASE_AUTH_DOMAIN,
       verify: (token) => getAuth().verifyIdToken(token, true),
       mint: (uid) => getAuth().createCustomToken(uid),
     }) : undefined,
-  store: new FarmStore(pool, TERRAIN_ROOT, sources),
+  store: farms,
+  rewardedAds,
   leaderboard: new LeaderboardStore(pool, parseLeaderboardWeights(process.env.LEADERBOARD_WEIGHTS),
     sources && 'regions' in sources ? sources.regions : []),
   worldStore: new WorldStore(pool),
@@ -66,6 +79,7 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   checkReady: async () => {
     await pool.query('SELECT 1 FROM farm_simulation_timers LIMIT 1');
     if (emailVerification) await pool.query('SELECT 1 FROM player_email_verification LIMIT 1');
+    if (rewardedAds) await pool.query('SELECT 1 FROM farm_reward_offers LIMIT 1');
     if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);
   },
   verifyToken: (token: string) => getAuth().verifyIdToken(token),
