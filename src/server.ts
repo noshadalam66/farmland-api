@@ -1,3 +1,4 @@
+import { EmailVerification, resendEmailSender } from './email-verification.js';
 import { registerNativeAuth } from './native-auth.js';
 import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
 import { createTerrainLinks } from './terrain-links.js';
@@ -25,6 +26,13 @@ const sources = await readTerrainSourceConfig(process.env);
 const terrainPreview = sources ? createTerrainPreview(sources) : undefined;
 
 const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
+const { EMAIL_VERIFICATION_KEY, EMAIL_VERIFICATION_RESEND_KEY, EMAIL_VERIFICATION_FROM } = process.env;
+const verificationConfigured = Boolean(EMAIL_VERIFICATION_KEY || EMAIL_VERIFICATION_RESEND_KEY || EMAIL_VERIFICATION_FROM);
+if (verificationConfigured && !(pool && EMAIL_VERIFICATION_KEY && EMAIL_VERIFICATION_RESEND_KEY && EMAIL_VERIFICATION_FROM))
+  throw new Error('Set all email verification variables and database configuration together.');
+const emailVerification = pool && EMAIL_VERIFICATION_KEY && EMAIL_VERIFICATION_RESEND_KEY && EMAIL_VERIFICATION_FROM
+  ? new EmailVerification(pool, Buffer.from(EMAIL_VERIFICATION_KEY, 'base64url'),
+    resendEmailSender(EMAIL_VERIFICATION_RESEND_KEY, EMAIL_VERIFICATION_FROM)) : undefined;
 const terrainStorage = process.env.TERRAIN_STORAGE_BUCKET
   ? createTerrainStorage(process.env.TERRAIN_STORAGE_BUCKET, readTerrainCdn(process.env)) : undefined;
 const { NATIVE_FIREBASE_API_KEY, NATIVE_FIREBASE_AUTH_DOMAIN } = process.env;
@@ -41,6 +49,7 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   worldStore: new WorldStore(pool),
   profileStore: new ProfileStore(pool),
   terrainRoot: TERRAIN_ROOT,
+  emailVerification,
   terrainStorage,
   accountStore: new AccountStore(pool, (worldId) => removeWorldTerrain(worldId, TERRAIN_ROOT, terrainStorage),
     async (uid) => {
@@ -56,6 +65,7 @@ const services = pool && FIREBASE_PROJECT_ID ? {
   terrainRegions: sources ? terrainRegionOptions(sources) : [],
   checkReady: async () => {
     await pool.query('SELECT 1 FROM farm_simulation_timers LIMIT 1');
+    if (emailVerification) await pool.query('SELECT 1 FROM player_email_verification LIMIT 1');
     if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);
   },
   verifyToken: (token: string) => getAuth().verifyIdToken(token),

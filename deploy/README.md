@@ -509,3 +509,29 @@ platform and version, time, result, and evidence reference.
 | Recovery and monitoring | Restore representative database and terrain, recover timers, and confirm notifications |
 | Diagnostics and deletion | Consent on and off, native crash flag delivery, and world and account deletion |
 | Sign-offs | Security, privacy, store and terrain licensing approval against the release candidate |
+
+## Six-digit email verification
+
+Apply migration 000068 before deploying the API. Test with the updated
+client before enabling the email options for a public environment. With
+verification enabled, an unverified password account can request and
+confirm a code or delete its account. Verified Firebase and provider
+sessions keep their existing access. Verification is bound to the
+authenticated account and email. The API stores a keyed digest for the
+verified address. Firebase sign-in tokens retain their original claims.
+
+Configure a verified Resend sender domain and an API key restricted to
+sending. Set these server settings together:
+
+- EMAIL_VERIFICATION_FROM contains the verified sender address.
+- EMAIL_VERIFICATION_RESEND_KEY contains the sending credential.
+- EMAIL_VERIFICATION_KEY contains at least 32 random bytes encoded as
+  base64url. Keep it stable across revisions.
+
+The Cloud Run Terraform workload accepts an email_verification object
+with from, challenge_secret_id, challenge_secret_version,
+resend_secret_id, and resend_secret_version. Use Secret Manager for
+both credentials. Keep email, codes and credentials out of evidence
+and logs. Code validity is ten minutes, with a 60-second resend pause,
+a five-send UTC daily limit, and five attempts per code. Existing clients
+need the verification screen before this option is enabled publicly.

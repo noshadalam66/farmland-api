@@ -34,6 +34,13 @@ run "production_workload" {
       terrain_nfs_ip       = "10.80.1.2"
       terrain_nfs_path     = "/farm"
       database_url_version = "1"
+      email_verification = {
+        from                     = "FarmLand <accounts@example.com>"
+        challenge_secret_id      = "farm-email-challenge"
+        challenge_secret_version = "1"
+        resend_secret_id         = "farm-email-sender"
+        resend_secret_version    = "2"
+      }
     }
   }
   assert {
@@ -72,4 +79,9 @@ run "production_workload" {
     condition     = toset(google_monitoring_alert_policy.api_degradation["active"].notification_channels) == toset(var.notification_channels)
     error_message = "Gameplay degradation must notify the configured channels."
   }
+  assert {
+    condition     = length(google_secret_manager_secret_iam_member.email_verification) == 2
+    error_message = "Email verification must grant the API runtime access to its two configured secrets."
+  }
+
 }

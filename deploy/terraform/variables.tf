@@ -28,6 +28,13 @@ variable "workload" {
       api_key     = string
       auth_domain = string
     }))
+    email_verification = optional(object({
+      from                     = string
+      challenge_secret_id      = string
+      challenge_secret_version = string
+      resend_secret_id         = string
+      resend_secret_version    = string
+    }))
     leaderboard_weights = optional(string, "20,20,20,20,20")
   })
   default = null
