@@ -64,4 +64,12 @@ run "production_workload" {
     condition     = toset(google_monitoring_alert_policy.farm_timer_backlog["active"].notification_channels) == toset(var.notification_channels)
     error_message = "The timer alert must notify the configured channels."
   }
+  assert {
+    condition     = google_logging_metric.api_latency["active"].metric_descriptor[0].value_type == "DISTRIBUTION"
+    error_message = "Gameplay latency must retain a distribution for percentile alerts."
+  }
+  assert {
+    condition     = toset(google_monitoring_alert_policy.api_degradation["active"].notification_channels) == toset(var.notification_channels)
+    error_message = "Gameplay degradation must notify the configured channels."
+  }
 }
