@@ -16,7 +16,53 @@ const body = (properties: object, required: string[]) => ({
   body: { type: 'object', additionalProperties: false, properties, required },
 });
 
+export type NativeAuthSessions = {
+  create(session: string, challenge: string, provider: Provider, pairingCode: string): Promise<void>;
+  authorize(session: string, uid: string, provider: string, pairingCode: string): Promise<boolean>;
+  redeem(session: string, challenge: string, mint: NativeAuthConfig['mint']): Promise<{ status: 202 | 404 } | { token: string }>;
+};
+
 export function registerNativeAuth(app: FastifyInstance, pool: Pool, config: NativeAuthConfig) {
+  registerNativeAuthRoutes(app, {
+    async create(session, challenge, provider, pairingCode) {
+      await pool.query('DELETE FROM native_provider_sessions WHERE expires_at <= statement_timestamp()');
+      await pool.query('INSERT INTO native_provider_sessions (session_id, challenge, provider, pairing_code) VALUES ($1, $2, $3, $4)',
+        [session, challenge, provider, pairingCode]);
+    },
+    async authorize(session, uid, provider, pairingCode) {
+      const result = await pool.query<{ verified_uid: string | null }>(`UPDATE native_provider_sessions
+        SET attempts = attempts + 1, verified_uid = CASE WHEN pairing_code = $4 THEN $2 ELSE NULL END
+        WHERE session_id = $1 AND provider = $3 AND attempts < 5 AND verified_uid IS NULL AND expires_at > statement_timestamp()
+        AND NOT EXISTS (SELECT 1 FROM erased_player_accounts WHERE account_digest = sha256(convert_to($2, 'UTF8'))) RETURNING verified_uid`,
+      [session, uid, provider, pairingCode]);
+      return Boolean(result.rows[0]?.verified_uid);
+    },
+    async redeem(session, challenge, mint) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows: [record] } = await client.query<{ verified_uid: string | null }>(
+          `SELECT verified_uid FROM native_provider_sessions WHERE session_id = $1 AND challenge = $2
+             AND expires_at > statement_timestamp() FOR UPDATE`, [session, challenge]);
+        if (!record?.verified_uid) {
+          await client.query('COMMIT');
+          return { status: record ? 202 : 404 };
+        }
+        const token = await mint(record.verified_uid);
+        await client.query('DELETE FROM native_provider_sessions WHERE session_id = $1', [session]);
+        await client.query('COMMIT');
+        return { token };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+  }, config);
+}
+
+export function registerNativeAuthRoutes(app: FastifyInstance, sessions: NativeAuthSessions, config: NativeAuthConfig) {
   if (!/^[A-Za-z0-9_-]+$/.test(config.apiKey) || !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/i.test(config.authDomain))
     throw new Error('Invalid native Firebase authentication configuration.');
 
@@ -27,11 +73,9 @@ export function registerNativeAuth(app: FastifyInstance, pool: Pool, config: Nat
     routes.post<{ Body: { challenge: string; provider: Provider } }>('/start', {
       schema: body({ challenge: secret, provider: { type: 'string', enum: providers } }, ['challenge', 'provider']),
     }, async (request) => {
-      await pool.query('DELETE FROM native_provider_sessions WHERE expires_at <= statement_timestamp()');
       const session = randomBytes(32).toString('hex');
       const pairingCode = randomBytes(4).toString('hex');
-      await pool.query('INSERT INTO native_provider_sessions (session_id, challenge, provider, pairing_code) VALUES ($1, $2, $3, $4)',
-        [session, request.body.challenge, request.body.provider, pairingCode]);
+      await sessions.create(session, request.body.challenge, request.body.provider, pairingCode);
       return { session, pairingCode };
     });
 
@@ -52,12 +96,9 @@ export function registerNativeAuth(app: FastifyInstance, pool: Pool, config: Nat
       let identity: Awaited<ReturnType<NativeAuthConfig['verify']>>;
       try { identity = await config.verify(token); } catch { return reply.code(401).send(); }
       if (Date.now() / 1000 - identity.auth_time > 300) return reply.code(401).send();
-      const result = await pool.query<{ verified_uid: string | null }>(`UPDATE native_provider_sessions
-        SET attempts = attempts + 1, verified_uid = CASE WHEN pairing_code = $4 THEN $2 ELSE NULL END
-        WHERE session_id = $1 AND provider = $3 AND attempts < 5 AND verified_uid IS NULL AND expires_at > statement_timestamp()
-        AND NOT EXISTS (SELECT 1 FROM erased_player_accounts WHERE account_digest = sha256(convert_to($2, 'UTF8'))) RETURNING verified_uid`,
-      [request.body.session, identity.uid, identity.firebase.sign_in_provider, request.body.pairingCode]);
-      return reply.code(result.rows[0]?.verified_uid ? 204 : 409).send();
+      const authorized = await sessions.authorize(request.body.session, identity.uid,
+        identity.firebase.sign_in_provider, request.body.pairingCode);
+      return reply.code(authorized ? 204 : 409).send();
     });
 
     routes.post<{ Body: { session: string; verifier: string } }>('/redeem', {
@@ -65,26 +106,8 @@ export function registerNativeAuth(app: FastifyInstance, pool: Pool, config: Nat
     }, async (request, reply) => {
       const { session, verifier } = request.body;
       const challenge = createHash('sha256').update(verifier).digest('hex');
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const { rows: [record] } = await client.query<{ verified_uid: string | null }>(
-          `SELECT verified_uid FROM native_provider_sessions WHERE session_id = $1 AND challenge = $2
-             AND expires_at > statement_timestamp() FOR UPDATE`, [session, challenge]);
-        if (!record || !record.verified_uid) {
-          await client.query('COMMIT');
-          return reply.code(record ? 202 : 404).send();
-        }
-        const token = await config.mint(record.verified_uid);
-        await client.query('DELETE FROM native_provider_sessions WHERE session_id = $1', [session]);
-        await client.query('COMMIT');
-        return { token };
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
-      }
+      const result = await sessions.redeem(session, challenge, config.mint);
+      return 'status' in result ? reply.code(result.status).send() : result;
     });
   }, { prefix: '/v1/native-auth' });
 }

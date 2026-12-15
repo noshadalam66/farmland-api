@@ -17,7 +17,7 @@ export class ProfileStore {
     return profile ?? emptyProfile;
   }
 
-  async save(uid: string, update: ProfileUpdate) {
+  async save(uid: string, update: ProfileUpdate): Promise<Profile | undefined> {
     const values = [uid, update.displayName, update.farmName];
     const { rows: [saved] } = update.expectedRevision === 0
       ? await this.pool.query<Profile>(
@@ -33,7 +33,7 @@ export class ProfileStore {
   }
 }
 
-export function registerProfileRoutes(api: FastifyInstance, store: ProfileStore) {
+export function registerProfileRoutes(api: FastifyInstance, store: Pick<ProfileStore, 'load' | 'save'>) {
   api.get('/profile', (request) => store.load(request.playerUid));
   api.put<{ Body: ProfileUpdate }>('/profile', {
     schema: {

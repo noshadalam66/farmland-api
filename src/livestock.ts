@@ -1,5 +1,6 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 export const animalSpecies = ['goat', 'chicken', 'cow', 'sheep', 'duck', 'buffalo'] as const;
 export type AnimalSpecies = typeof animalSpecies[number];
@@ -96,7 +97,7 @@ export const breedingExpression = `(
   FROM farm_breeding WHERE player_uid = player.uid
 )`;
 
-export async function createAnimal(client: PoolClient, playerUid: string, species: AnimalSpecies,
+export async function createAnimal(client: PoolClient | PoolConnection, playerUid: string, species: AnimalSpecies,
   animals: Animal[], parents?: Breeding, now?: Date): Promise<Animal> {
   const sameSpecies = animals.filter((animal) => animal.species === species);
   const females = sameSpecies.filter((animal) => animal.sex === 'female').length;
@@ -112,22 +113,46 @@ export async function createAnimal(client: PoolClient, playerUid: string, specie
   const traits = { yield: inheritedTrait('yield'), growth: inheritedTrait('growth'),
     resistance: inheritedTrait('resistance'), temperament: inheritedTrait('temperament') };
   const matureAt = parents && now ? new Date(now.getTime() + 120_000 - traits.growth * 6_000) : null;
+  const values = [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null,
+    matureAt, trait, parents ? now ?? null : null, parents ? 0 : animalPrices[species],
+    traits.yield, traits.growth, traits.resistance, traits.temperament];
+  if ('execute' in client) {
+    const animalId = randomUUID();
+    await client.execute(
+      `INSERT INTO farm_animals (animal_id, player_uid, species, sex, mother_id, father_id, mature_at,
+       production_trait, born_at, purchase_price, yield_trait, growth_trait, resistance_trait, temperament_trait)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [animalId, ...values]);
+    const [[row]] = await client.execute<(RowDataPacket & { acquired_at: Date; health: number })[]>(
+      'SELECT acquired_at, health FROM farm_animals WHERE player_uid = ? AND animal_id = ?', [playerUid, animalId]);
+    return { animalId, species, sex, health: row.health, acquiredAt: row.acquired_at.toISOString(), productReadyAt: null,
+      motherId: parents?.motherId ?? null, fatherId: parents?.fatherId ?? null, matureAt: matureAt?.toISOString() ?? null,
+      bornAt: parents ? now?.toISOString() ?? null : null, purchasePrice: parents ? 0 : animalPrices[species],
+      ...(trait > 0 ? { productionTrait: trait } : {}),
+      ...(Object.values(traits).some(Boolean) ? { traits } : {}) };
+  }
   const { rows: [{ animal }] } = await client.query<{ animal: Animal }>(
     `INSERT INTO farm_animals (player_uid, species, sex, mother_id, father_id, mature_at, production_trait, born_at, purchase_price,
        yield_trait, growth_trait, resistance_trait, temperament_trait)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING ${animalJson} AS animal`,
-    [playerUid, species, sex, parents?.motherId ?? null, parents?.fatherId ?? null, matureAt, trait, parents ? now : null, parents ? 0 : animalPrices[species],
-      traits.yield, traits.growth, traits.resistance, traits.temperament],
+    values,
   );
   return animal;
 }
 
-export async function eligiblePair(client: PoolClient, playerUid: string, first: Animal, second: Animal, now: Date): Promise<boolean> {
+export async function eligiblePair(client: PoolClient | PoolConnection, playerUid: string, first: Animal, second: Animal, now: Date): Promise<boolean> {
   if (first.animalId === second.animalId || first.species !== second.species || first.sex === second.sex ||
       (first.health ?? 80) + (first.traits?.temperament ?? 0) * 2 < breedingHealthMinimum ||
       (second.health ?? 80) + (second.traits?.temperament ?? 0) * 2 < breedingHealthMinimum ||
       (first.matureAt && Date.parse(first.matureAt) > now.getTime()) ||
       (second.matureAt && Date.parse(second.matureAt) > now.getTime())) return false;
+  if ('execute' in client) {
+    const [related] = await client.execute<RowDataPacket[]>(
+      `SELECT 1 FROM farm_animal_ancestors AS first
+       JOIN farm_animal_ancestors AS second USING (player_uid, ancestor_id)
+       WHERE first.player_uid = ? AND first.animal_id = ? AND second.animal_id = ? LIMIT 1`,
+      [playerUid, first.animalId, second.animalId]);
+    return related.length === 0;
+  }
   const related = await client.query(
     `SELECT 1 FROM farm_animal_ancestors AS first
      JOIN farm_animal_ancestors AS second USING (player_uid, ancestor_id)
@@ -137,7 +162,14 @@ export async function eligiblePair(client: PoolClient, playerUid: string, first:
   return related.rowCount === 0;
 }
 
-export async function setProductionTimer(client: PoolClient, playerUid: string, animalId: string, readyAt: Date | null, amount: number, health: number) {
+export async function setProductionTimer(client: PoolClient | PoolConnection, playerUid: string, animalId: string, readyAt: Date | null, amount: number, health: number) {
+  if ('execute' in client) {
+    await client.execute(
+      `UPDATE farm_animals SET product_ready_at = ?, watered = FALSE, automated_cycle = FALSE,
+         produced_units = produced_units + ?, health = ? WHERE player_uid = ? AND animal_id = ?`,
+      [readyAt, amount, health, playerUid, animalId]);
+    return;
+  }
   await client.query(
     'UPDATE farm_animals SET product_ready_at = $3, watered = false, automated_cycle = false, produced_units = produced_units + $4, health = $5 WHERE player_uid = $1 AND animal_id = $2',
     [playerUid, animalId, readyAt, amount, health],

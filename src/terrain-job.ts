@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type { Pool } from 'pg';
 import { geographyArguments, selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 
-type TerrainLease = {
+export type TerrainLease = {
   worldId: string;
   leaseId: string;
   latitude: number;
@@ -39,8 +39,49 @@ async function claim(pool: Pool): Promise<TerrainLease | undefined> {
 }
 
 export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
+  return processTerrainQueue({
+    claim: () => claim(pool),
+    complete: (job, result, publish) => complete(pool, job, result, publish),
+  }, config);
+}
+
+async function complete(pool: Pool, job: TerrainLease, result: TerrainResult, publish: () => Promise<void>) {
+  const client = await pool.connect();
+  let completed = false;
+  try {
+    await client.query('BEGIN');
+    const lease = await client.query(`SELECT 1 FROM world_requests
+      WHERE world_id = $1 AND lease_id = $2 AND status = 'generating'
+        AND lease_expires_at > statement_timestamp() FOR UPDATE`, [job.worldId, job.leaseId]);
+    if (lease.rowCount) {
+      await publish();
+      await client.query(
+        `UPDATE world_requests SET status = $3, lease_id = NULL, lease_expires_at = NULL,
+         artifact_id = CASE WHEN $3 = 'ready' THEN $2::uuid ELSE NULL END, failure_code = $4
+         WHERE world_id = $1 AND lease_id = $2`,
+        [job.worldId, job.leaseId, result.failureCode ? 'failed' : 'ready', result.failureCode],
+      );
+      completed = true;
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  return completed;
+}
+
+export type TerrainResult = { failureCode: string | null };
+export type TerrainQueue = {
+  claim(): Promise<TerrainLease | undefined>;
+  complete(job: TerrainLease, result: TerrainResult, publish: () => Promise<void>): Promise<boolean>;
+};
+
+export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJobConfig) {
   await mkdir(config.root, { recursive: true });
-  const job = await claim(pool);
+  const job = await queue.claim();
   if (!job) return 'idle';
 
   const parent = join(config.root, job.worldId);
@@ -66,14 +107,7 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
   }
 
   const status = failureCode ? 'failed' : 'ready';
-  const client = await pool.connect();
-  let completed = false;
-  try {
-    await client.query('BEGIN');
-    const lease = await client.query(`SELECT 1 FROM world_requests
-      WHERE world_id = $1 AND lease_id = $2 AND status = 'generating'
-        AND lease_expires_at > statement_timestamp() FOR UPDATE`, [job.worldId, job.leaseId]);
-    if (lease.rowCount) {
+  const completed = await queue.complete(job, { failureCode }, async () => {
       if (!failureCode && config.terrainStorage) {
         try {
           await config.terrainStorage.publish(job.worldId, job.leaseId, output);
@@ -81,21 +115,7 @@ export async function processTerrainJob(pool: Pool, config: TerrainJobConfig) {
           console.warn(JSON.stringify({ event: 'terrain_cloud_publish_failed', artifactId: job.leaseId }));
         }
       }
-      await client.query(
-        `UPDATE world_requests SET status = $3, lease_id = NULL, lease_expires_at = NULL,
-         artifact_id = CASE WHEN $3 = 'ready' THEN $2::uuid ELSE NULL END, failure_code = $4
-         WHERE world_id = $1 AND lease_id = $2`,
-        [job.worldId, job.leaseId, status, failureCode],
-      );
-      completed = true;
-    }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
   if (failureCode || !completed) await rm(output, { recursive: true, force: true });
   return completed ? status : 'lease_lost';
 }

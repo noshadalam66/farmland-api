@@ -1,9 +1,15 @@
+import type { Pool as MySqlPool, PoolConnection } from 'mysql2/promise';
+import { mysqlFarmQuery, readMySqlFarmContext, readMySqlProgression } from './mysql-farm-state.js';
+import { appendMySqlWalletEntry, insertMySqlFarmReceipt, readMySqlEconomyMetrics, saveMySqlFarmResponse } from './mysql-farm-receipt.js';
+import { createMySqlRewardPurchase } from './mysql-reward-purchase.js';
+import { farmReceipt } from './farm-receipt.js';
+import { executeRewardPurchase, quoteRewardPurchase } from './reward-purchase.js';
 import { type TownNetworkKey, type TownNetworks } from './town-networks.js';
 import { coastalState, regionalAdaptation, regionalForecast, shellfishGrowMilliseconds, type CoastalAction, type CoastalError } from './regional.js';
 import { selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 import { progressionExpression, progressionState, progressionUnlock, seasonBounds, seasonalExpression, seasonReward, type SeasonalMetrics, type ProgressionTracks } from './progression.js';
 import { economyTotals, localCropPrices, type EconomyMetrics } from './economy.js';
-import { applyIndustryAction, consumeFactoryStock, industryExpression, industryState, type Industry, type IndustryAction, type IndustryError } from './industry.js';
+import { applyIndustryAction, consumeFactoryStock, industryExpression, readMySqlIndustry, industryState, type Industry, type IndustryAction, type IndustryError } from './industry.js';
 import { loadWorldParcels } from './world-parcels.js';
 import type { Pool, PoolClient } from 'pg';
 import { animalCapacity, animalFeedCost, incubatesEggs, housing, housingOccupancy, hatcheryPrice, poultryFeedLimit, meatProcessorPrice, meatYield, processedAnimalsExpression, treatmentPrice, breedingHealthMinimum, animalProductPrices, animalPrices, animalProduction, animalRosterExpression, breedingExpression, createAnimal, eligiblePair, setProductionTimer,
@@ -363,8 +369,23 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
   return state;
 }
 
+type FarmConnection = PoolClient | PoolConnection;
+
+async function farmQuery<Row extends object = Record<string, unknown>>(
+  client: FarmConnection, sql: string, values: unknown[] = [],
+) {
+  if (!('execute' in client)) return client.query<Row>(sql, values);
+  if (sql.endsWith(' RETURNING *')) {
+    const table = /^(?:UPDATE|INSERT INTO) (starter_farms|farm_expansion_plots)\b/.exec(sql)?.[1];
+    if (!table) throw new Error('Unsupported returning farm update.');
+    await mysqlFarmQuery(client, sql.slice(0, -' RETURNING *'.length), values);
+    return mysqlFarmQuery<Row>(client, `SELECT * FROM ${table} WHERE player_uid = $1`, values);
+  }
+  return mysqlFarmQuery<Row>(client, sql, values);
+}
+
 export class FarmStore {
-  constructor(private readonly pool: Pool, private readonly terrainRoot?: string, private readonly terrainSources?: TerrainSourceConfig) {}
+  constructor(private readonly pool: Pool | MySqlPool, private readonly terrainRoot?: string, private readonly terrainSources?: TerrainSourceConfig) {}
 
   private biome(latitude: number | null, longitude: number | null) {
     if (!this.terrainSources || latitude === null || longitude === null) return undefined;
@@ -372,6 +393,30 @@ export class FarmStore {
   }
 
   async load(playerUid: string): Promise<FarmState> {
+    if ('getConnection' in this.pool) {
+      const client = await this.pool.getConnection();
+      try {
+        await client.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+        const now = new Date();
+        const { rows: [stored] } = await farmQuery<FarmRow>(client, 'SELECT * FROM starter_farms WHERE player_uid = $1', [playerUid]);
+        const farm = stored ?? this.emptyFarm();
+        const { rows: [expansion] } = await farmQuery<PlotRow>(client, 'SELECT * FROM farm_expansion_plots WHERE player_uid = $1', [playerUid]);
+        const context = await readMySqlFarmContext(client, playerUid, now);
+        const grades = await this.cropGrades(client, playerUid, farm);
+        const economy = await this.economyMetrics(client, playerUid, now);
+        const state = applyEconomy(snapshot(farm, now, context.animals, context.breeding, context.mill, context.bakery,
+          context.buildings, context.orderOutcomes, expansion, grades, context.processed, context.industry,
+          context.paid, this.biome(context.latitude, context.longitude)), farm, economy, now);
+        state.progression = progressionState(context.progression, context.seasonal, now, farm.progression_gates, farm.prestige);
+        await client.commit();
+        return state;
+      } catch (error) {
+        await client.rollback();
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
     const { rows: [farm] } = await this.pool.query<FarmRow & { grades: CropGrades; economy: EconomyMetrics; progression: ProgressionTracks; seasonal: SeasonalMetrics; latitude: number | null; longitude: number | null; server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
       expansion_queued_crop: Crop | null; expansion_seed_batch_id: string | null; expansion_queued_seed_batch_id: string | null; expansion_reserved_seed_coins: number; expansion_farmhand_used: boolean; expansion_soil_nutrients: number; expansion_pests_treated: boolean; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; orderOutcomes: TownOrderOutcome[] }>(
       `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns}, farm.town_zoning, farm.town_networks, farm.regional_adaptations, farm.coast_fished_at, farm.shellfish_farm_owned, farm.shellfish_ready_at,
@@ -413,7 +458,35 @@ export class FarmStore {
     return state;
   }
 
+  private emptyFarm(): FarmRow {
+    const stock = Object.fromEntries(crops.map((crop) => [crop, 0])) as Record<Crop, number>;
+    return {
+      ...stock, town_zoning: null, town_networks: null, regional_adaptations: null,
+      coast_fished_at: null, shellfish_farm_owned: false, shellfish_ready_at: null, starter_parcel_owned: false,
+      progression_gates: true, prestige: 0, tractor_owned: false, revision: 0, coins: 0, milk: 0, eggs: 0,
+      flour: 0, bread: 0, wool: 0, meat: 0, hides: 0, meat_processor_owned: false, hatchery_owned: false,
+      poultry_feed: 0, bakery_storage_upgraded: false, planted_crop: null, queued_crop: null, planted_at: null,
+      ready_at: null, watered: false, fertilized: false, rotated: false, irrigated: false, last_crop: null,
+      seed_batch_id: null, queued_seed_batch_id: null, reserved_seed_coins: 0, farmhand_used: false,
+      soil_nutrients: 75, pests_treated: false,
+    };
+  }
+
   async execute(playerUid: string, command: FarmCommand): Promise<CommandResult> {
+    if ('getConnection' in this.pool) {
+      const client = await this.pool.getConnection();
+      try {
+        await client.beginTransaction();
+        const result = await this.executeLocked(client, playerUid, command);
+        await client.commit();
+        return result;
+      } catch (error) {
+        await client.rollback();
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
     const client = await this.pool.connect();
     let discardConnection = false;
     try {
@@ -434,45 +507,53 @@ export class FarmStore {
   }
 
   // Probe the exact command under the farm lock and roll back all changes, including its receipt.
-  async quoteRewardPurchase(client: PoolClient, uid: string, command: FarmCommand) {
-    const original = await this.executeRewardPurchase(client, uid, command, 0, true);
-    if (original.ok || original.code !== 'insufficient_coins') return null;
-    const probeFunding = 100_000;
-    const probe = await this.executeRewardPurchase(client, uid, command, probeFunding, true);
-    if (!probe.ok) return null;
-    const cost = original.state.wallet.coins + probeFunding - probe.state.wallet.coins;
-    return Number.isSafeInteger(cost) && cost > 0 && cost <= probeFunding ? cost : null;
+  async quoteRewardPurchase(client: FarmConnection, uid: string, command: FarmCommand) {
+    return quoteRewardPurchase((candidate, funding) =>
+      this.executeRewardPurchase(client, uid, candidate, funding, true), command);
   }
 
-  async executeRewardPurchase(client: PoolClient, uid: string, command: FarmCommand, funding: number, preview = false) {
-    await client.query('SAVEPOINT reward_purchase');
-    if (funding) await client.query('UPDATE starter_farms SET coins = coins + $2 WHERE player_uid = $1', [uid, funding]);
-    const result = await this.executeLocked(client, uid, command, funding > 0);
-    if (preview || !result.ok) await client.query('ROLLBACK TO SAVEPOINT reward_purchase');
-    await client.query('RELEASE SAVEPOINT reward_purchase');
-    return result;
+  async executeRewardPurchase(client: FarmConnection, uid: string, command: FarmCommand, funding: number, preview = false): Promise<CommandResult> {
+    if ('execute' in client) {
+      return createMySqlRewardPurchase((connection, playerUid, candidate, sponsored) =>
+        this.executeLocked(connection, playerUid, candidate, sponsored))
+        .executeRewardPurchase(client, uid, command, funding, preview);
+    }
+    return executeRewardPurchase({
+      savepoint: () => client.query('SAVEPOINT reward_purchase'),
+      fund: (playerUid, coins) => client.query(
+        'UPDATE starter_farms SET coins = coins + $2 WHERE player_uid = $1', [playerUid, coins]),
+      rollback: () => client.query('ROLLBACK TO SAVEPOINT reward_purchase'),
+      release: () => client.query('RELEASE SAVEPOINT reward_purchase'),
+    }, (sponsored) => this.executeLocked(client, uid, command, sponsored), uid, funding, preview);
   }
 
-  private async executeLocked(client: PoolClient, playerUid: string, command: FarmCommand, sponsored = false): Promise<CommandResult> {
+  private async executeLocked(client: FarmConnection, playerUid: string, command: FarmCommand, sponsored = false): Promise<CommandResult> {
     const seedBatchId = command.commandId.toLowerCase();
-    await client.query('INSERT INTO starter_farms (player_uid, starter_parcel_owned, progression_gates) VALUES ($1, false, true) ON CONFLICT DO NOTHING', [playerUid]);
-    const { rows: [farm] } = await client.query<FarmRow>(
+    const mysql = 'execute' in client;
+    if (mysql) {
+      await client.execute(
+        `INSERT INTO starter_farms (player_uid, starter_parcel_owned, progression_gates) VALUES (?, FALSE, TRUE)
+         ON DUPLICATE KEY UPDATE player_uid = ?`, [playerUid, playerUid]);
+    } else await farmQuery(client, 'INSERT INTO starter_farms (player_uid, starter_parcel_owned, progression_gates) VALUES ($1, false, true) ON CONFLICT DO NOTHING', [playerUid]);
+    const { rows: [farm] } = await farmQuery<FarmRow>(client,
       'SELECT * FROM starter_farms WHERE player_uid = $1 FOR UPDATE',
       [playerUid],
     );
-    const { rows: [{ server_time: now }] } = await client.query<{ server_time: Date }>(
-      'SELECT clock_timestamp() AS server_time',
+    const { rows: [{ server_time: now }] } = await farmQuery<{ server_time: Date }>(client,
+      mysql ? 'SELECT UTC_TIMESTAMP(6) AS server_time' : 'SELECT clock_timestamp() AS server_time',
     );
-    await client.query('SELECT expire_farm_factory_stock($1, $2)', [playerUid, now]);
-    const { rows: [expansion] } = await client.query<PlotRow>(
+    await farmQuery(client, mysql ? 'CALL expire_farm_factory_stock($1, $2)' : 'SELECT expire_farm_factory_stock($1, $2)', [playerUid, now]);
+    const { rows: [expansion] } = await farmQuery<PlotRow>(client,
       'SELECT planted_crop, queued_crop, planted_at, ready_at, watered, fertilized, rotated, irrigated, last_crop, seed_batch_id, queued_seed_batch_id, reserved_seed_coins, farmhand_used, soil_nutrients, pests_treated FROM farm_expansion_plots WHERE player_uid = $1',
       [playerUid],
     );
     const season = seasonBounds(now);
-    const { rows: [{ animals, industry, processed, breeding, mill, bakery, buildings, paid, progression, seasonal, orderOutcomes, latitude, longitude }] } = await client.query<{ animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; progression: ProgressionTracks; seasonal: SeasonalMetrics; latitude: number | null; longitude: number | null; orderOutcomes: TownOrderOutcome[] }>(
+    const { animals, industry, processed, breeding, mill, bakery, buildings, paid, progression, seasonal, orderOutcomes, latitude, longitude } = mysql ? await readMySqlFarmContext(client, playerUid, now) : (
+      await farmQuery<{ animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; progression: ProgressionTracks; seasonal: SeasonalMetrics; latitude: number | null; longitude: number | null; orderOutcomes: TownOrderOutcome[] }>(client,
       `SELECT ${animalRosterExpression} AS animals, ${industryExpression} AS industry, ${processedAnimalsExpression} AS processed, ${breedingExpression} AS breeding, ${millExpression} AS mill, ${bakeryExpression} AS bakery, ${townBuildingsExpression} AS buildings, ${cityBudgetPaidExpression('$3::date')} AS paid, ${progressionExpression} AS progression, ${seasonalExpression('$4::date', '$5::date', '$6::timestamptz')} AS seasonal, ${orderOutcomesExpression('parameter')} AS "orderOutcomes", world.latitude, world.longitude FROM (VALUES ($1::text)) AS player(uid)
        LEFT JOIN world_requests AS world ON world.player_uid = player.uid AND world.status = 'ready'`, [playerUid, utcOrderDate(now), cityBudgetPeriod(now), season.start, season.end, now],
-    );
+    )
+    ).rows[0];
     const biome = this.biome(latitude, longitude);
     const grades = await this.cropGrades(client, playerUid, farm);
     const economy = await this.economyMetrics(client, playerUid, now);
@@ -480,7 +561,7 @@ export class FarmStore {
       expansion, grades, processed, industry, paid, biome), farm, economy, now);
     const progressAtStart = progressionState(progression, seasonal, now, farm.progression_gates, farm.prestige);
     state.progression = progressAtStart;
-    const { rows: [previous] } = await client.query<{
+    const { rows: [previous] } = await farmQuery<{
       action: FarmCommand['action'];
       expected_revision: number;
       crop: Crop | null;
@@ -500,9 +581,9 @@ export class FarmStore {
       town_rotation: number;
       town_building_id: string | null;
       response: SavedFarmState;
-    }>(
+    }>(client,
       `SELECT action, expected_revision, crop, plot_id, animal_species, animal_id, partner_id, building_kind,
-         town_order_key, to_char(town_order_date, 'YYYY-MM-DD') AS town_order_date, parcel_code, industry_code, town_site, town_zone, town_rotation, town_network_key, town_network_open, town_building_id, response
+         town_order_key, ${mysql ? "DATE_FORMAT(town_order_date, '%Y-%m-%d')" : "to_char(town_order_date, 'YYYY-MM-DD')"} AS town_order_date, parcel_code, industry_code, town_site, town_zone, town_rotation, town_network_key, town_network_open, town_building_id, response
        FROM starter_farm_commands WHERE player_uid = $1 AND command_id = $2`,
       [playerUid, command.commandId],
     );
@@ -651,8 +732,7 @@ export class FarmStore {
         coinDelta = result.delta;
         reason = result.reason ?? null;
         updated = await this.adjustWallet(client, playerUid, coinDelta);
-        const { rows: [row] } = await client.query<{ industry: Industry }>(
-          `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid]);
+        const row = mysql ? { industry: await readMySqlIndustry(client, playerUid, now) } : (await farmQuery<{ industry: Industry }>(client, `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid])).rows[0];
         updatedIndustry = row.industry;
         break;
       }
@@ -663,7 +743,7 @@ export class FarmStore {
         if (farm.coins < adaptation.price) return { ok: false, code: 'insufficient_coins', state };
         coinDelta = -adaptation.price;
         reason = 'regional_investment';
-        const { rows: [purchased] } = await client.query<FarmRow>(
+        const { rows: [purchased] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET coins = coins + $2, revision = revision + 1,
             regional_adaptations = array_append(regional_adaptations, $3)
            WHERE player_uid = $1 RETURNING *`,
@@ -694,7 +774,7 @@ export class FarmStore {
         if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
         reason = coinDelta > 0 ? 'coastal_sale' : 'coastal_investment';
         const readyAt = harvesting ? null : seeding ? new Date(now.getTime() + shellfishGrowMilliseconds) : farm.shellfish_ready_at;
-        const { rows: [coastalFarm] } = await client.query<FarmRow>(
+        const { rows: [coastalFarm] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET coins = coins + $2, revision = revision + 1, coast_fished_at = $3,
              shellfish_farm_owned = $4, shellfish_ready_at = $5 WHERE player_uid = $1 RETURNING *`,
           [playerUid, coinDelta, fishing ? now : farm.coast_fished_at, coastal.shellfishOwned || building, readyAt],
@@ -708,7 +788,7 @@ export class FarmStore {
         updated = await this.sellCrop(client, playerUid, command.crop, coinDelta);
         break;
       case 'buy_starter_parcel': {
-        const { rows: [claimed] } = await client.query<FarmRow>(
+        const { rows: [claimed] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET starter_parcel_owned = true, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid],
         );
@@ -723,7 +803,7 @@ export class FarmStore {
         if (parcel.owned) return { ok: false, code: 'parcel_already_owned', state };
         if (!parcel.available) return { ok: false, code: 'world_parcel_disconnected', state };
         if (farm.coins < parcel.price) return { ok: false, code: 'insufficient_coins', state };
-        await client.query('INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, $2)',
+        await farmQuery(client, 'INSERT INTO farm_world_parcels (world_id, parcel_code) VALUES ($1, $2)',
           [land.worldId, parcel.code]);
         coinDelta = -parcel.price;
         reason = 'parcel_purchase';
@@ -733,7 +813,7 @@ export class FarmStore {
       case 'buy_parcel': {
         coinDelta = -expansionPrice;
         reason = 'parcel_purchase';
-        const { rows: [bought] } = await client.query<PlotRow>(
+        const { rows: [bought] } = await farmQuery<PlotRow>(client,
           'INSERT INTO farm_expansion_plots (player_uid) VALUES ($1) RETURNING *', [playerUid],
         );
         updatedExpansion = bought;
@@ -752,7 +832,7 @@ export class FarmStore {
         if (farm.coins < meatProcessorPrice) return { ok: false, code: 'insufficient_coins', state };
         coinDelta = -meatProcessorPrice;
         reason = 'meat_processor_purchase';
-        const { rows: [built] } = await client.query<FarmRow>(
+        const { rows: [built] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET meat_processor_owned = true, coins = coins + $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, coinDelta],
         );
@@ -766,11 +846,11 @@ export class FarmStore {
           return { ok: false, code: 'animal_not_mature', state };
         if (animal.productReadyAt || breeding?.motherId === animal.animalId || breeding?.fatherId === animal.animalId)
           return { ok: false, code: 'animal_processing_busy', state };
-        await client.query('UPDATE farm_animals SET processed_at = $3 WHERE player_uid = $1 AND animal_id = $2',
+        await farmQuery(client, 'UPDATE farm_animals SET processed_at = $3 WHERE player_uid = $1 AND animal_id = $2',
           [playerUid, animal.animalId, now]);
         updatedAnimals = animals.filter((entry) => entry.animalId !== animal.animalId);
         updatedProcessed = [{ ...animal, processedAt: now.toISOString() }, ...processed].slice(0, 16);
-        const { rows: [converted] } = await client.query<FarmRow>(
+        const { rows: [converted] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET meat = meat + $2, hides = hides + $3, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, meatYield[animal.species], incubatesEggs(animal.species) ? 0 : 1],
         );
@@ -783,7 +863,7 @@ export class FarmStore {
         if (farm.coins < hatcheryPrice) return { ok: false, code: 'insufficient_coins', state };
         coinDelta = -hatcheryPrice;
         reason = 'hatchery_purchase';
-        const { rows: [built] } = await client.query<FarmRow>(
+        const { rows: [built] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET hatchery_owned = true, coins = coins + $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, coinDelta],
         );
@@ -798,14 +878,14 @@ export class FarmStore {
         if (!fromMill && (farm.corn < 1 || farm.barley < 1 || farm.soybean < 1))
           return { ok: false, code: 'insufficient_crop', state };
         if (fromMill) {
-          await client.query(`UPDATE farm_factory_stock SET quantity = quantity - 2
+          await farmQuery(client, `UPDATE farm_factory_stock SET quantity = quantity - 2
             WHERE player_uid = $1 AND product_code = 'animal_feed'`, [playerUid]);
           const stock = { ...industry.stock };
           if (manufactured === 2) delete stock.animal_feed;
           else stock.animal_feed = manufactured - 2;
           updatedIndustry = { ...industry, stock };
         }
-        const { rows: [mixed] } = await client.query<FarmRow>(
+        const { rows: [mixed] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET corn = corn - $2, barley = barley - $2, soybean = soybean - $2,
              poultry_feed = poultry_feed + 2, revision = revision + 1 WHERE player_uid = $1 RETURNING *`,
           [playerUid, fromMill ? 0 : 1],
@@ -819,11 +899,11 @@ export class FarmStore {
         const duration = farm.hatchery_owned && incubatesEggs(mother.species) ? 120_000 : 180_000;
         const readyAt = new Date(now.getTime() + duration).toISOString();
         updatedBreeding = { motherId: mother.animalId, fatherId: father.animalId, readyAt, startedAt: now.toISOString() };
-        await client.query(
+        await farmQuery(client,
           'INSERT INTO farm_breeding (player_uid, mother_id, father_id, ready_at, started_at) VALUES ($1, $2, $3, $4, $5)',
-          [playerUid, mother.animalId, father.animalId, readyAt, now],
+          [playerUid, mother.animalId, father.animalId, new Date(readyAt), now],
         );
-        const { rows: [started] } = await client.query<FarmRow>(
+        const { rows: [started] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET revision = revision + 1, eggs = eggs - $2 WHERE player_uid = $1 RETURNING *',
           [playerUid, incubatesEggs(mother.species) ? 1 : 0],
         );
@@ -834,7 +914,7 @@ export class FarmStore {
         const mother = animals.find((entry) => entry.animalId === breeding?.motherId);
         if (!breeding || !mother) throw new Error('Breeding state has no mother.');
         updatedAnimals = [...animals, await createAnimal(client, playerUid, mother.species, animals, breeding, now)];
-        await client.query('DELETE FROM farm_breeding WHERE player_uid = $1', [playerUid]);
+        await farmQuery(client, 'DELETE FROM farm_breeding WHERE player_uid = $1', [playerUid]);
         updatedBreeding = null;
         updated = await this.adjustWallet(client, playerUid, 0);
         break;
@@ -843,7 +923,7 @@ export class FarmStore {
         if (!animal) return { ok: false, code: 'animal_not_owned', state };
         if ((animal.health ?? 80) >= 80) return { ok: false, code: 'animal_treatment_unneeded', state };
         if (farm.coins < treatmentPrice) return { ok: false, code: 'insufficient_coins', state };
-        await client.query('UPDATE farm_animals SET health = 80 WHERE player_uid = $1 AND animal_id = $2',
+        await farmQuery(client, 'UPDATE farm_animals SET health = 80 WHERE player_uid = $1 AND animal_id = $2',
           [playerUid, animal.animalId]);
         updatedAnimals = animals.map((entry) => entry.animalId === animal.animalId ? { ...entry, health: 80 } : entry);
         coinDelta = -treatmentPrice;
@@ -853,7 +933,7 @@ export class FarmStore {
       }
       case 'water_animal': {
         if (!animal) throw new Error('Animal ownership must be validated before watering.');
-        await client.query('UPDATE farm_animals SET watered = true WHERE player_uid = $1 AND animal_id = $2',
+        await farmQuery(client, 'UPDATE farm_animals SET watered = true WHERE player_uid = $1 AND animal_id = $2',
           [playerUid, animal.animalId]);
         updatedAnimals = animals.map((entry) => entry.animalId === animal.animalId ? { ...entry, watered: true } : entry);
         updated = await this.adjustWallet(client, playerUid, 0);
@@ -876,7 +956,7 @@ export class FarmStore {
         delete completed.watered;
         delete completed.automatedCycle;
         updatedAnimals = animals.map((entry) => entry.animalId === animal.animalId ? completed : entry);
-        const { rows: [inventoryUpdated] } = await client.query<FarmRow>(
+        const { rows: [inventoryUpdated] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET revision = revision + 1, wheat = wheat - $2,
              milk = milk + $3, eggs = eggs + $4, wool = wool + $5 WHERE player_uid = $1 RETURNING *`,
           [playerUid, feeding ? animalFeedCost(animal.species) : 0, production.product === 'milk' ? amount : 0,
@@ -893,7 +973,7 @@ export class FarmStore {
         if (farm[product] < 1) return { ok: false, code: 'insufficient_animal_product', state };
         coinDelta = animalProductPrices[product];
         reason = 'livestock_sale';
-        const { rows: [sold] } = await client.query<FarmRow>(
+        const { rows: [sold] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
              milk = milk - $3, eggs = eggs - $4, wool = wool - $5, meat = meat - $6 WHERE player_uid = $1 RETURNING *`,
           [playerUid, coinDelta, product === 'milk' ? 1 : 0, product === 'eggs' ? 1 : 0, product === 'wool' ? 1 : 0, product === 'meat' ? 1 : 0],
@@ -915,12 +995,11 @@ export class FarmStore {
         reason = 'town_order';
         if (offer.source === 'factory') {
           await consumeFactoryStock(client, playerUid, offer.item, offer.quantity);
-          const { rows: [row] } = await client.query<{ industry: Industry }>(
-            `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid]);
+          const row = mysql ? { industry: await readMySqlIndustry(client, playerUid, now) } : (await farmQuery<{ industry: Industry }>(client, `SELECT ${industryExpression} AS industry FROM (VALUES ($1::text)) AS player(uid)`, [playerUid])).rows[0];
           updatedIndustry = row.industry;
           updated = await this.adjustWallet(client, playerUid, coinDelta);
         } else {
-          const { rows: [fulfilledFarm] } = await client.query<FarmRow>(
+          const { rows: [fulfilledFarm] } = await farmQuery<FarmRow>(client,
             `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
                wheat = wheat - $3, flour = flour - $4, milk = milk - $5, bread = bread - $6
                WHERE player_uid = $1 RETURNING *`,
@@ -955,7 +1034,7 @@ export class FarmStore {
       }
       case 'claim_prestige': {
         if (!progressAtStart.canPrestige) return { ok: false, code: 'prestige_not_ready', state };
-        const { rows: [promoted] } = await client.query<FarmRow>(
+        const { rows: [promoted] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET prestige = prestige + 1, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid],
         );
@@ -1009,7 +1088,7 @@ export class FarmStore {
       case 'set_town_network': {
         if (!expansion) return { ok: false, code: 'town_requires_expansion', state };
         const settings = { ...farm.town_networks, [command.townNetworkKey]: command.townNetworkOpen };
-        const { rows: [networkFarm] } = await client.query<FarmRow>(
+        const { rows: [networkFarm] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET town_networks = $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, settings],
         );
@@ -1026,7 +1105,7 @@ export class FarmStore {
         const zoning = { ...farm.town_zoning };
         if (command.townZone === 'default' || command.townZone === site.baseZone) delete zoning[site.site];
         else zoning[site.site] = command.townZone;
-        const { rows: [rezoned] } = await client.query<FarmRow>(
+        const { rows: [rezoned] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET town_zoning = $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, zoning],
         );
@@ -1053,12 +1132,13 @@ export class FarmStore {
         const plan = planBakeryAction(command.action, bakery, mill !== null, farm, now);
         if (typeof plan === 'string') return { ok: false, code: plan, state };
         if (command.action === 'buy_bakery') {
-          await client.query('INSERT INTO farm_bakeries (player_uid) VALUES ($1)', [playerUid]);
+          await farmQuery(client, 'INSERT INTO farm_bakeries (player_uid) VALUES ($1)', [playerUid]);
         } else if (command.action === 'start_baking' || command.action === 'queue_baking' || command.action === 'collect_bread') {
-          await client.query('UPDATE farm_bakeries SET ready_at = $2, queued_ready_at = $3 WHERE player_uid = $1',
-            [playerUid, plan.bakery?.readyAt ?? null, plan.bakery?.queuedReadyAt ?? null]);
+          await farmQuery(client, 'UPDATE farm_bakeries SET ready_at = $2, queued_ready_at = $3 WHERE player_uid = $1',
+            [playerUid, plan.bakery?.readyAt ? new Date(plan.bakery.readyAt) : null,
+              plan.bakery?.queuedReadyAt ? new Date(plan.bakery.queuedReadyAt) : null]);
         }
-        const { rows: [baked] } = await client.query<FarmRow>(
+        const { rows: [baked] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET revision = revision + 1, coins = coins + $2,
              flour = flour + $3, milk = milk + $4, eggs = eggs + $5, bread = bread + $6,
              bakery_storage_upgraded = bakery_storage_upgraded OR $7
@@ -1078,14 +1158,14 @@ export class FarmStore {
         const plan = planMillAction(command.action, mill, farm, now);
         if (typeof plan === 'string') return { ok: false, code: plan, state };
         if (command.action === 'buy_mill') {
-          await client.query('INSERT INTO farm_grain_mills (player_uid) VALUES ($1)', [playerUid]);
+          await farmQuery(client, 'INSERT INTO farm_grain_mills (player_uid) VALUES ($1)', [playerUid]);
         } else if (command.action !== 'sell_flour') {
-          await client.query(
+          await farmQuery(client,
             'UPDATE farm_grain_mills SET ready_at = $2 WHERE player_uid = $1',
-            [playerUid, plan.mill?.readyAt ?? null],
+            [playerUid, plan.mill?.readyAt ? new Date(plan.mill.readyAt) : null],
           );
         }
-        const { rows: [milled] } = await client.query<FarmRow>(
+        const { rows: [milled] } = await farmQuery<FarmRow>(client,
           `UPDATE starter_farms SET revision = revision + 1,
              coins = coins + $2, wheat = wheat + $3, flour = flour + $4 WHERE player_uid = $1 RETURNING *`,
           [playerUid, plan.coins, plan.wheat, plan.flour],
@@ -1132,7 +1212,7 @@ export class FarmStore {
         if (farm.coins < tractorPrice) return { ok: false, code: 'insufficient_coins', state };
         coinDelta = -tractorPrice;
         reason = 'tractor_purchase';
-        const { rows: [purchased] } = await client.query<FarmRow>(
+        const { rows: [purchased] } = await farmQuery<FarmRow>(client,
           'UPDATE starter_farms SET tractor_owned = true, coins = coins + $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
           [playerUid, coinDelta],
         );
@@ -1210,13 +1290,22 @@ export class FarmStore {
       dailyClaimed: seasonal.dailyClaimed || (questPeriod !== null && command.action === 'claim_daily_quest'),
       weeklyClaimed: seasonal.weeklyClaimed || (questPeriod !== null && command.action === 'claim_weekly_quest') },
       now, updated.progression_gates, updated.prestige);
-    const { rows: [receipt] } = await client.query<{ track: string | null }>(
-      `INSERT INTO starter_farm_commands (player_uid, command_id, action, expected_revision, response, crop, plot_id, animal_species, animal_id, partner_id, building_kind, town_order_key, town_order_date, parcel_code, industry_code, town_site, city_budget_period, progression_season, quest_period, town_building_id, town_zone, town_rotation, town_network_key, town_network_open)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING farm_progression_event(action) AS track`,
-      [playerUid, command.commandId, command.action, command.expectedRevision, response, commandCrop, plotId, command.species ?? null, animalId, partnerId, command.building ?? null, command.orderKey ?? null, command.orderDate ?? null, parcelCode, command.industryCode ?? null, command.townSite ?? null, budgetPeriod, claimedSeason, questPeriod, townBuildingId, command.townZone ?? null, command.townRotation ?? 0, networkKey, networkOpen],
-    );
+    const commandReceipt = farmReceipt(playerUid, command, response, {
+      crop: commandCrop, plot: plotId, animal: animalId, partner: partnerId, parcel: parcelCode,
+      budget: budgetPeriod, season: claimedSeason, quest: questPeriod, building: townBuildingId,
+      network: networkKey, open: networkOpen,
+    });
+    const columns = Object.keys(commandReceipt);
+    const track = mysql ? await insertMySqlFarmReceipt(client, commandReceipt) : (await farmQuery<{ track: string | null }>(client,
+      `INSERT INTO starter_farm_commands (${columns.join(', ')})
+       VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING farm_progression_event(action) AS track`,
+      Object.values(commandReceipt),
+    )).rows[0].track;
     if (reason && !sponsored) {
-      await client.query(
+      if (mysql) await appendMySqlWalletEntry(client, {
+        uid: playerUid, id: command.commandId, reason, delta: coinDelta, balance: updated.coins, createdAt: now,
+      });
+      else await farmQuery(client,
         `INSERT INTO farm_wallet_entries (player_uid, command_id, reason, coin_delta, balance_after, created_at)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [playerUid, command.commandId, reason, coinDelta, updated.coins, now],
@@ -1225,48 +1314,50 @@ export class FarmStore {
       response.market.nextSalePrices = nextSalePrices(resultGrades);
       applyEconomy(response, updated, await this.economyMetrics(client, playerUid, now), now);
     }
-    if (receipt.track !== null) {
-      const { rows: [progress] } = await client.query<{ tracks: ProgressionTracks; seasonal: SeasonalMetrics }>(
+    if (track !== null) {
+      const progress = mysql ? await readMySqlProgression(client, playerUid, now) : (await farmQuery<{ tracks: ProgressionTracks; seasonal: SeasonalMetrics }>(client,
         `SELECT ${progressionExpression} AS tracks, ${seasonalExpression('$2::date', '$3::date', '$4::timestamptz')} AS seasonal
-         FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, season.start, season.end, now]);
+         FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, season.start, season.end, now])).rows[0];
       response.progression = progressionState(progress.tracks, progress.seasonal, now, updated.progression_gates, updated.prestige);
     }
-    if (reason || receipt.track !== null) {
-      await client.query('UPDATE starter_farm_commands SET response = $3 WHERE player_uid = $1 AND command_id = $2',
+    if (reason || track !== null) {
+      if (mysql) await saveMySqlFarmResponse(client, playerUid, command.commandId, response);
+      else await farmQuery(client, 'UPDATE starter_farm_commands SET response = $3 WHERE player_uid = $1 AND command_id = $2',
         [playerUid, command.commandId, response]);
     }
     return { ok: true, state: response };
   }
 
-  private async economyMetrics(client: PoolClient, uid: string, now: Date): Promise<EconomyMetrics> {
-    const { rows: [result] } = await client.query<{ metrics: EconomyMetrics }>(
+  private async economyMetrics(client: FarmConnection, uid: string, now: Date): Promise<EconomyMetrics> {
+    if ('execute' in client) return readMySqlEconomyMetrics(client, uid, now);
+    const { rows: [result] } = await farmQuery<{ metrics: EconomyMetrics }>(client,
       'SELECT farm_economy_metrics($1, $2) AS metrics', [uid, now]);
     return result.metrics;
   }
 
-  private async cropGrades(client: PoolClient, playerUid: string, stock: FarmRow): Promise<CropGrades> {
-    const { rows: [result] } = await client.query<{ grades: CropGrades }>(
+  private async cropGrades(client: FarmConnection, playerUid: string, stock: FarmRow): Promise<CropGrades> {
+    const { rows: [result] } = await farmQuery<{ grades: CropGrades }>(client,
       'SELECT farm_next_crop_grades($1, $2::jsonb) AS grades',
       [playerUid, Object.fromEntries(crops.map((crop) => [crop, stock[crop]]))],
     );
     return result.grades;
   }
 
-  private async gradeHarvest(client: PoolClient, playerUid: string, plot: PlotRow, now: Date) {
-    await client.query('INSERT INTO farm_crop_lots (player_uid, crop, quantity, quality) VALUES ($1, $2, $3, $4)',
+  private async gradeHarvest(client: FarmConnection, playerUid: string, plot: PlotRow, now: Date) {
+    await farmQuery(client, 'INSERT INTO farm_crop_lots (player_uid, crop, quantity, quality) VALUES ($1, $2, $3, $4)',
       [playerUid, plot.planted_crop, harvestAmount(plot, now), fieldCondition(plot, now).quality]);
   }
 
-  private async adjustWallet(client: PoolClient, playerUid: string, coinDelta: number) {
-    const { rows: [updated] } = await client.query<FarmRow>(
+  private async adjustWallet(client: FarmConnection, playerUid: string, coinDelta: number) {
+    const { rows: [updated] } = await farmQuery<FarmRow>(client,
       'UPDATE starter_farms SET coins = coins + $2, revision = revision + 1 WHERE player_uid = $1 RETURNING *',
       [playerUid, coinDelta],
     );
     return updated;
   }
 
-  private async sellCrop(client: PoolClient, playerUid: string, crop: Crop, price: number) {
-    const { rows: [updated] } = await client.query<FarmRow>(
+  private async sellCrop(client: FarmConnection, playerUid: string, crop: Crop, price: number) {
+    const { rows: [updated] } = await farmQuery<FarmRow>(client,
       `UPDATE starter_farms
        SET revision = revision + 1, coins = coins + $3,
            ${sellStockColumns}
@@ -1276,8 +1367,8 @@ export class FarmStore {
     return updated;
   }
 
-  private async saveExpansionPlot(client: PoolClient, playerUid: string, plot: PlotRow) {
-    await client.query(
+  private async saveExpansionPlot(client: FarmConnection, playerUid: string, plot: PlotRow) {
+    await farmQuery(client,
       `UPDATE farm_expansion_plots SET planted_at = $2, ready_at = $3, planted_crop = $4, watered = $5,
        fertilized = $6, queued_crop = $7, irrigated = $8, last_crop = $9, rotated = $10,
        seed_batch_id = $11, queued_seed_batch_id = $12, reserved_seed_coins = $13, farmhand_used = $14, soil_nutrients = $15, pests_treated = $16 WHERE player_uid = $1`,
@@ -1285,9 +1376,9 @@ export class FarmStore {
     );
   }
 
-  private async updatePlot(client: PoolClient, playerUid: string, harvestedCrop: Crop | null,
+  private async updatePlot(client: FarmConnection, playerUid: string, harvestedCrop: Crop | null,
     amount: number, isStarter: boolean, plot: PlotRow, bumpRevision = true, coinDelta = 0) {
-    const { rows: [updated] } = await client.query<FarmRow>(
+    const { rows: [updated] } = await farmQuery<FarmRow>(client,
       `UPDATE starter_farms
        SET revision = revision + $11::integer, coins = coins + $18::integer,
            ${harvestStockColumns},

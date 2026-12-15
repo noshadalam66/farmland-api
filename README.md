@@ -494,3 +494,28 @@ season views select the latest published standings within the chosen UTC
 period. The archive starts on deployment. An opt-out or review hold hides
 the farm from historical views as well as live rankings. Screening also
 excludes farms with harvesting activity above the modeled maximum.
+
+
+## MariaDB on cPanel
+
+Apply the schema and routines from farmland-db PR #40 before starting the API. The API supports MariaDB through the cPanel application environment:
+
+| Variable | Value |
+| --- | --- |
+| `DB_NAME` | Full database name from cPanel |
+| `DB_USER` | Full database user name from cPanel |
+| `DB_PASSWORD` | Database user's password |
+| `DB_HOST` | Optional database host, defaults to `localhost` |
+| `DB_PORT` | Optional TCP port, defaults to `3306` |
+| `DB_SOCKET` | Optional Unix socket path supplied by the host |
+| `FIREBASE_PROJECT_ID` | Firebase project used to verify player identities |
+
+The application database user needs read and write permissions and `EXECUTE` on the imported routines. Remove the previous `DATABASE_URL` entry when configuring MariaDB. Firebase Admin credentials must be available to the running application.
+
+Use Node.js 24 and the startup file `app.cjs`. From an environment with the same database settings, `npm run check:mysql` verifies basic access after the build. The running API exposes `/healthz` and `/readyz`. Run `npm run test:mysql` with a disposable database containing the full schema and routines.
+
+### FTPS upload
+
+The separate upload workflow runs from `main` when the `hosting` environment sets `CPANEL_DEPLOY_ENABLED` to `true`. Define `FTP_HOST`, `FTP_PORT`, and `FTP_REMOTE_DIR` as variables, with `FTP_USERNAME` and `FTP_PASSWORD` as secrets. Set `FTP_REMOTE_DIR` to `.` when the login opens in the cPanel application directory.
+
+After the first upload or a dependency change, run **Run NPM Install** in cPanel and restart the application. FTPS transfers the built files. For terrain generation, run the existing `terrain:once` or `terrain:watch` command in a separate process with the same database settings and the terrain configuration.

@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { bakeryActions } from './bakery.js';
 import cors from '@fastify/cors';
 import Fastify from 'fastify';
-import { registerLeaderboardRoutes, type LeaderboardStore } from './leaderboard.js';
+import { registerLeaderboardRoutes, type LeaderboardRoutes } from './leaderboard.js';
 import { townOrderKeys } from './town-orders.js';
 import { buildingKinds, townServiceActions, townZones } from './town.js';
 import { millActions } from './mill.js';
@@ -21,7 +21,7 @@ import { crops, type FarmCommand, type FarmStore } from './farm.js';
 import { registerProfileRoutes, type ProfileStore } from './profile.js';
 import type { RegionOption } from './terrain-sources.js';
 import type { createTerrainPreview } from './terrain-preview.js';
-import { registerWorldRoutes, type WorldStore } from './world.js';
+import { registerWorldRoutes, type WorldRoutes } from './world.js';
 
 const analyticsEvents = [
   'farm_opened', 'starter_parcel_acquired', 'first_plant', 'first_harvest', 'first_sale',
@@ -36,12 +36,12 @@ const analyticsEvents = [
 
 type FarmServices = {
   store: Pick<FarmStore, 'load' | 'execute'>;
-  leaderboard?: LeaderboardStore;
-  worldStore?: WorldStore;
-  profileStore?: ProfileStore;
-  accountStore?: AccountStore;
-  emailVerification?: EmailVerification;
-  rewardedAds?: RewardedAds;
+  leaderboard?: LeaderboardRoutes;
+  worldStore?: WorldRoutes;
+  profileStore?: Pick<ProfileStore, 'load' | 'save'>;
+  accountStore?: Pick<AccountStore, 'erased' | 'erase'>;
+  emailVerification?: Pick<EmailVerification, 'verified' | 'request' | 'confirm'>;
+  rewardedAds?: Pick<RewardedAds, 'status' | 'start' | 'watch' | 'record' | 'claim' | 'cancel'>;
   registerPublicAuth?: (app: FastifyInstance) => void;
   terrainRoot?: string;
   terrainLinks?: TerrainLinks;

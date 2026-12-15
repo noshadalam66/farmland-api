@@ -1,3 +1,4 @@
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
@@ -22,7 +23,16 @@ type Parcel = {
   };
 };
 
-export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: string, playerUid: string, lockWorld = false) {
+export async function loadWorldParcels(db: Pool | PoolClient | PoolConnection, terrainRoot: string, playerUid: string, lockWorld = false) {
+  if ('execute' in db && 'release' in db) {
+    const [[world]] = await db.execute<(RowDataPacket & { world_id: string; artifact_id: string })[]>(
+      `SELECT world_id, artifact_id FROM world_requests WHERE player_uid = ? AND status = 'ready'
+       ${lockWorld ? 'FOR UPDATE' : ''}`, [playerUid]);
+    if (!world) return null;
+    const [parcels] = await db.execute<(RowDataPacket & { parcel_code: string })[]>(
+      'SELECT parcel_code FROM farm_world_parcels WHERE world_id = ?', [world.world_id]);
+    return loadParcelManifest(terrainRoot, world.world_id, world.artifact_id, parcels.map(({ parcel_code }) => parcel_code));
+  }
   const { rows: [world] } = await db.query<{ world_id: string; artifact_id: string; owned: string[] }>(
     `SELECT world_id, artifact_id, ARRAY(
        SELECT parcel_code FROM farm_world_parcels WHERE world_id = world.world_id
@@ -30,17 +40,20 @@ export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: strin
      ${lockWorld ? 'FOR UPDATE OF world' : ''}`,
     [playerUid],
   );
-  if (!world) return null;
+  return world ? loadParcelManifest(terrainRoot, world.world_id, world.artifact_id, world.owned) : null;
+}
+
+export async function loadParcelManifest(terrainRoot: string, worldId: string, artifactId: string, ownedParcels: string[]) {
 
   let manifest: { parcels?: Parcel[] };
   try {
-    manifest = JSON.parse(await readFile(join(terrainRoot, world.world_id, world.artifact_id, 'manifest.json'), 'utf8'));
+    manifest = JSON.parse(await readFile(join(terrainRoot, worldId, artifactId, 'manifest.json'), 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
   const parcels = manifest.parcels ?? [];
-  const ownedCodes = new Set(world.owned);
+  const ownedCodes = new Set(ownedParcels);
   const connectedCodes = new Set(parcels.filter((parcel) => parcel.reserved || ownedCodes.has(parcel.code))
     .map((parcel) => parcel.code));
   const bordersOwnedLand = (code: string) => {
@@ -51,7 +64,7 @@ export async function loadWorldParcels(db: Pool | PoolClient, terrainRoot: strin
   // Allow a new foothold if water or steep terrain cuts off every neighboring parcel.
   const hasFrontier = parcels.some((parcel) => parcel.eligible && !ownedCodes.has(parcel.code) && bordersOwnedLand(parcel.code));
   return {
-    worldId: world.world_id,
+    worldId,
     parcels: parcels.map((parcel) => {
       const owned = ownedCodes.has(parcel.code);
       return {
