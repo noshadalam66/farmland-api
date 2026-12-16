@@ -145,7 +145,7 @@ function browserPage(config: NativeAuthConfig, nonce: string) {
           : new firebase.auth.OAuthProvider('apple.com');
         const credential = await auth.signInWithPopup(provider);
         const token = await credential.user.getIdToken();
-        const response = await fetch('/v1/native-auth/authorize', {
+        const response = await fetch('./authorize', {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
           body: JSON.stringify({ session, pairingCode })
         });

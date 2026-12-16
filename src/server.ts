@@ -114,7 +114,7 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
 } : undefined;
 if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
 
-const app = createApp(services, WEB_ORIGIN);
+const app = createApp(services, WEB_ORIGIN, process.env.API_BASE_PATH);
 const onSimulationError = (error: unknown) => app.log.error({ err: error }, 'Farm simulation batch failed');
 const onSimulationBacklog = (oldestSeconds: number) =>
   app.log.warn({ event: 'farm_timer_backlog', oldestSeconds }, 'Farm simulation timer backlog');
