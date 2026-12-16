@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { roadAccess, townNetworkState, type TownDistrict, type TownNetworks } from './town-networks.js';
 import type { PoolClient } from 'pg';
 
@@ -219,17 +221,39 @@ export function serviceUpgradePrice(building: TownBuilding) {
     ? Math.ceil(catalog[building.kind].price * 0.75) : undefined;
 }
 
-export async function setTownStaff(client: PoolClient, playerUid: string, buildingId: string, count: number) {
+export async function setTownStaff(client: PoolClient | PoolConnection, playerUid: string, buildingId: string, count: number) {
+  if ('execute' in client) {
+    await client.execute('UPDATE farm_town_buildings SET assigned_staff = ? WHERE player_uid = ? AND building_id = ?',
+      [count, playerUid, buildingId]);
+    return;
+  }
   await client.query('UPDATE farm_town_buildings SET assigned_staff = $3 WHERE player_uid = $1 AND building_id = $2',
     [playerUid, buildingId, count]);
 }
 
-export async function upgradeTownService(client: PoolClient, playerUid: string, buildingId: string) {
+export async function upgradeTownService(client: PoolClient | PoolConnection, playerUid: string, buildingId: string) {
+  if ('execute' in client) {
+    await client.execute('UPDATE farm_town_buildings SET tier = 2 WHERE player_uid = ? AND building_id = ?',
+      [playerUid, buildingId]);
+    return;
+  }
   await client.query('UPDATE farm_town_buildings SET tier = 2 WHERE player_uid = $1 AND building_id = $2',
     [playerUid, buildingId]);
 }
 
-export async function constructBuilding(client: PoolClient, playerUid: string, kind: BuildingKind, now: Date, site?: string, rotation = 0) {
+export async function constructBuilding(client: PoolClient | PoolConnection, playerUid: string, kind: BuildingKind, now: Date, site?: string, rotation = 0) {
+  if ('execute' in client) {
+    const buildingId = randomUUID();
+    await client.execute(
+      `INSERT INTO farm_town_buildings (building_id, player_uid, kind, built_at, site_code, rotation)
+       VALUES (?, ?, ?, ?, ?, ?)`, [buildingId, playerUid, kind, now, site ?? null, rotation]);
+    const [[row]] = await client.execute<(RowDataPacket & { tier: number; assigned_staff: number })[]>(
+      'SELECT tier, assigned_staff FROM farm_town_buildings WHERE player_uid = ? AND building_id = ?',
+      [playerUid, buildingId]);
+    return { buildingId, kind, site: site ?? null, rotation, builtAt: now.toISOString(),
+      tier: row.tier, assignedStaff: row.assigned_staff,
+      ...(kind === 'rowhouse' || kind === 'apartment' ? { moveInAt: null } : {}) };
+  }
   const { rows: [{ building }] } = await client.query<{ building: TownBuilding }>(
     `INSERT INTO farm_town_buildings (player_uid, kind, built_at, site_code, rotation)
      VALUES ($1, $2, $3, $4, $5) RETURNING ${buildingJson} AS building`,
@@ -239,7 +263,7 @@ export async function constructBuilding(client: PoolClient, playerUid: string, k
 }
 
 
-export async function activateTownHousing(client: PoolClient, playerUid: string, buildings: TownBuilding[], now: Date, paid: boolean, networkSettings: TownNetworks = {}) {
+export async function activateTownHousing(client: PoolClient | PoolConnection, playerUid: string, buildings: TownBuilding[], now: Date, paid: boolean, networkSettings: TownNetworks = {}) {
   const town = townState(buildings, now, paid, {}, networkSettings);
   if (!town.waitingHousingCapacity || town.housingCapacity > town.utilityHousingCapacity) return buildings;
 
@@ -258,7 +282,12 @@ export async function activateTownHousing(client: PoolClient, playerUid: string,
     return district?.road.connected && Object.values(district.utilities).every((utility) => utility.shortfall === 0);
   }).map((building) => building.buildingId));
   if (!moving.size) return buildings;
-  await client.query(
+  if ('execute' in client) {
+    const ids = [...moving];
+    await client.execute(
+      `UPDATE farm_town_buildings SET move_in_at = ? WHERE player_uid = ?
+       AND building_id IN (${ids.map(() => '?').join(', ')})`, [now, playerUid, ...ids]);
+  } else await client.query(
     'UPDATE farm_town_buildings SET move_in_at = $2 WHERE player_uid = $1 AND building_id = ANY($3::uuid[])',
     [playerUid, now, [...moving]],
   );

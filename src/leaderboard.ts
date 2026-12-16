@@ -23,12 +23,12 @@ function empireScore(weights: string) {
   return `(farming * ${weights}[1] + livestock * ${weights}[2] + industry * ${weights}[3]
     + city * ${weights}[4] + sustainability * ${weights}[5]) / 100`;
 }
-type EmpireCategory = keyof typeof scoreColumns;
+export type EmpireCategory = keyof typeof scoreColumns;
 const empireCategories = Object.keys(scoreColumns);
 type RankedEmpire = { rank: number; publicId: string; name: string; score: number; isYou: boolean };
 
 const periods = ['live', 'weekly', 'monthly', 'seasonal'] as const;
-type RankingPeriod = typeof periods[number];
+export type RankingPeriod = typeof periods[number];
 const components = ['farming', 'livestock', 'industry', 'city', 'sustainability'] as const;
 type ScoreComponent = { category: typeof components[number]; score: number; weight: number };
 const equalWeights = [20, 20, 20, 20, 20];
@@ -43,7 +43,7 @@ export function parseLeaderboardWeights(raw: string | undefined): number[] {
   return weights;
 }
 
-function periodDates(period: Exclude<RankingPeriod, 'live'>, anchor: Date) {
+export function periodDates(period: Exclude<RankingPeriod, 'live'>, anchor: Date) {
   const start = new Date(anchor);
   start.setUTCHours(0, 0, 0, 0);
   const end = new Date(start);
@@ -216,7 +216,7 @@ export class LeaderboardStore {
   }
 }
 
-export function startLeaderboardPublishing(store: LeaderboardStore, onError: (error: unknown) => void) {
+export function startLeaderboardPublishing(store: Pick<LeaderboardStore, 'publishToday'>, onError: (error: unknown) => void) {
   let running: Promise<void> | undefined;
   const publish = () => {
     running ??= store.publishToday().catch(onError).finally(() => { running = undefined; });
@@ -230,7 +230,9 @@ export function startLeaderboardPublishing(store: LeaderboardStore, onError: (er
   };
 }
 
-export function registerLeaderboardRoutes(api: FastifyInstance, store: LeaderboardStore) {
+export type LeaderboardRoutes = Pick<LeaderboardStore, 'read' | 'readEmpire' | 'report' | 'setEnabled'>;
+
+export function registerLeaderboardRoutes(api: FastifyInstance, store: LeaderboardRoutes) {
   api.get('/leaderboard/harvests', (request) => store.read(request.playerUid));
   api.get<{ Params: { category: EmpireCategory }; Querystring: { period?: RankingPeriod; date?: string; scope?: 'global' | 'region' } }>('/leaderboard/empires/:category', {
     schema: { params: { type: 'object', required: ['category'],

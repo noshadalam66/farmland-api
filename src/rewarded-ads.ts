@@ -2,7 +2,7 @@ import { createVerify, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { FarmCommand, FarmStore } from './farm.js';
 
-const viewsByAction: Readonly<Record<string, number>> = {
+export const viewsByAction: Readonly<Record<string, number>> = {
   plant: 3, plant_both: 3, seed_shellfish: 3,
   buy_parcel: 3, buy_world_parcel: 3, buy_animal: 3,
   buy_mill: 4, buy_bakery: 4, upgrade_bakery_storage: 4, build_hatchery: 4,
@@ -11,10 +11,10 @@ const viewsByAction: Readonly<Record<string, number>> = {
   install_irrigation: 4, buy_tractor: 4, buy_regional_adaptation: 4,
   build_town: 5, upgrade_town_service: 5,
 };
-const coinBundle = 25;
+export const coinBundle = 25;
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-type Offer = {
+export type Offer = {
   id: string; command: FarmCommand | null; world_id: string | null; coins: number; required_views: number;
   expires_at: Date; claimed_at: Date | null; completed: number;
 };

@@ -2,11 +2,17 @@ import { createTerrainStorage } from './terrain-storage.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import pg from 'pg';
+import { createMySqlPool } from './mysql-pool.js';
+import { processMySqlTerrainJob } from './mysql-terrain-job.js';
 import { processTerrainJob } from './terrain-job.js';
 import { readTerrainSourceConfig } from './terrain-sources.js';
 
 const { DATABASE_URL, TERRAIN_ROOT } = process.env;
-if (!DATABASE_URL || !TERRAIN_ROOT) throw new Error('Set DATABASE_URL and TERRAIN_ROOT.');
+const useMySql = Boolean(process.env.DB_NAME || process.env.DB_USER || process.env.DB_PASSWORD);
+if (!TERRAIN_ROOT || (!DATABASE_URL && !useMySql)) {
+  throw new Error('Set TERRAIN_ROOT and either DB_NAME, DB_USER, DB_PASSWORD or DATABASE_URL.');
+}
+if (useMySql && DATABASE_URL) throw new Error('Configure one terrain job database.');
 
 const sourceConfig = await readTerrainSourceConfig(process.env);
 if (!sourceConfig) throw new Error('Set TERRAIN_REGION_CATALOG or TERRAIN_SOURCE and TERRAIN_SOURCE_ID.');
@@ -25,10 +31,13 @@ if (watch) {
   process.on('SIGTERM', stop);
 }
 
-const pool = new pg.Pool({ connectionString: DATABASE_URL });
+const mysql = useMySql ? createMySqlPool(process.env) : undefined;
+const postgres = mysql ? undefined : new pg.Pool({ connectionString: DATABASE_URL });
+const processJob = mysql ? () => processMySqlTerrainJob(mysql, config)
+  : () => processTerrainJob(postgres!, config);
 try {
   do {
-    const status = await processTerrainJob(pool, config);
+    const status = await processJob();
     if (!watch) {
       console.log(status);
       if (status === 'failed' || status === 'lease_lost') process.exitCode = 1;
@@ -45,7 +54,7 @@ try {
     }
   } while (!shutdown.signal.aborted);
 } finally {
-  await pool.end();
+  await (mysql ?? postgres)?.end();
   if (watch) {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);

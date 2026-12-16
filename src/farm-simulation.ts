@@ -91,6 +91,18 @@ export async function oldestDueFarmTimerSeconds(pool: Pool): Promise<number> {
 
 export function startFarmSimulation(pool: Pool, reportError: (error: unknown) => void,
   reportBacklog: (oldestSeconds: number) => void) {
+  return scheduleFarmSimulation({
+    completeTimers: () => completeDueFarmTimers(pool),
+    processPoultry: () => processPoultryAutomation(pool),
+    oldestTimer: () => oldestDueFarmTimerSeconds(pool),
+  }, reportError, reportBacklog);
+}
+
+export function scheduleFarmSimulation(
+  jobs: { completeTimers(): Promise<number>; processPoultry(): Promise<number>; oldestTimer(): Promise<number> },
+  reportError: (error: unknown) => void,
+  reportBacklog: (oldestSeconds: number) => void,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
   let stopped = false;
@@ -98,12 +110,12 @@ export function startFarmSimulation(pool: Pool, reportError: (error: unknown) =>
   function schedule() {
     if (stopped) return;
     timer = setTimeout(() => {
-      running = completeDueFarmTimers(pool)
-        .then(() => processPoultryAutomation(pool))
+      running = jobs.completeTimers()
+        .then(() => jobs.processPoultry())
         .then(async () => {
           if (Date.now() < nextBacklogCheck) return;
           nextBacklogCheck = Date.now() + backlogCheckIntervalMs;
-          const oldestSeconds = await oldestDueFarmTimerSeconds(pool);
+          const oldestSeconds = await jobs.oldestTimer();
           if (oldestSeconds >= oldestTimerWarningSeconds) reportBacklog(oldestSeconds);
         })
         .catch(reportError)

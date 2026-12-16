@@ -8,11 +8,11 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import type { createTerrainPreview, PreviewArea } from './terrain-preview.js';
 
-type WorldSelection = PreviewArea & { requestId: string };
+export type WorldSelection = PreviewArea & { requestId: string };
 
 type WorldSubmission = WorldSelection & { replaceFailedRequestId?: string };
 
-type WorldRequest = Omit<WorldSelection, "sideMeters"> & {
+export type WorldRequest = Omit<WorldSelection, "sideMeters"> & {
   sideMeters: number | null;
   worldId: string;
   status: 'queued' | 'generating' | 'ready' | 'failed';
@@ -79,7 +79,7 @@ export class WorldStore {
     return artifact;
   }
 
-  async cancel(playerUid: string, requestId: string) {
+  async cancel(playerUid: string, requestId: string): Promise<WorldRequest | undefined> {
     const { rows: [world] } = await this.pool.query<WorldRequest>(
       `UPDATE world_requests
        SET status = 'failed', failure_code = 'terrain_cancelled', lease_id = NULL, lease_expires_at = NULL
@@ -142,7 +142,9 @@ export class WorldStore {
   }
 }
 
-export function registerWorldRoutes(api: FastifyInstance, store: WorldStore, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links' | 'removeWorld'>) {
+export type WorldRoutes = Pick<WorldStore, keyof WorldStore>;
+
+export function registerWorldRoutes(api: FastifyInstance, store: WorldRoutes, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links' | 'removeWorld'>) {
   if (preview) {
     api.post<{ Body: PreviewArea }>('/world/preview', {
       schema: { body: {
