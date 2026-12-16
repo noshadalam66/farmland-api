@@ -516,6 +516,6 @@ Use Node.js 24 and the startup file `app.cjs`. From an environment with the same
 
 ### FTPS upload
 
-The separate upload workflow runs from `main` when the `hosting` environment sets `CPANEL_DEPLOY_ENABLED` to `true`. Add repository secrets `CPANEL_FTP_HOST`, `CPANEL_FTP_USER`, and `CPANEL_FTP_PASSWORD`. Use the certificate-valid FTPS hostname and a cPanel FTP login that starts in the account home directory. The workflow uses explicit FTPS on the default port 21 and uploads to `farmland/api` relative to that directory.
+The separate upload workflow runs from `main` when the `hosting` environment sets `CPANEL_DEPLOY_ENABLED` to `true`. Add repository secrets `CPANEL_FTP_HOST`, `CPANEL_FTP_USER`, and `CPANEL_FTP_PASSWORD`. Use the certificate-valid FTPS hostname and a dedicated cPanel FTP account rooted at the Node.js application directory (`/home/gameozbh/farmland/api` for this deployment). The workflow uses explicit FTPS on port 21 and uploads into that account’s login directory.
 
 After the first upload or a dependency change, run **Run NPM Install** in cPanel and restart the application. FTPS transfers the built files. For terrain generation, run the existing `terrain:once` or `terrain:watch` command in a separate process with the same database settings and the terrain configuration.
