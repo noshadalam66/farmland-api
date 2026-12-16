@@ -123,8 +123,17 @@ const commandSchema = {
   ],
 } as const;
 
-export function createApp(services?: FarmServices, webOrigin?: string) {
+export function createApp(services?: FarmServices, webOrigin?: string, basePath = '') {
+  if (basePath && !/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/.test(basePath)) {
+    throw new Error('API_BASE_PATH must be an absolute path without a trailing slash.');
+  }
   const app = Fastify({
+    rewriteUrl: (request) => {
+      const url = request.url ?? '/';
+      if (basePath && url.startsWith(basePath + '/')) return url.slice(basePath.length);
+      if (basePath && (url === basePath || url.startsWith(basePath + '?'))) return '/' + url.slice(basePath.length);
+      return url;
+    },
     logger: true,
     routerOptions: { maxParamLength: 204 },
     requestIdHeader: false,
