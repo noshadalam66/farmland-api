@@ -60,7 +60,6 @@ jobs:
           set ftp:ssl-protect-data true
           set ssl:verify-certificate true
           set net:max-retries 2
-          cd farmland/api
           mirror --reverse /tmp/farmland-upload/ .
           bye
           LFTP
