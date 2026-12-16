@@ -15,11 +15,6 @@ jobs:
     environment: hosting
     env:
       CPANEL_DEPLOY_ENABLED: ${{ vars.CPANEL_DEPLOY_ENABLED }}
-      FTP_HOST: ${{ vars.FTP_HOST }}
-      FTP_PORT: ${{ vars.FTP_PORT }}
-      FTP_REMOTE_DIR: ${{ vars.FTP_REMOTE_DIR }}
-      FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-      LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
     steps:
       - name: Check deployment setting
         id: deploy
@@ -47,26 +42,25 @@ jobs:
           cp -R dist workers package.json package-lock.json app.cjs /tmp/farmland-upload/
       - name: Upload over explicit FTPS
         if: steps.deploy.outputs.enabled == 'true'
+        env:
+          FTP_HOST: ${{ secrets.CPANEL_FTP_HOST }}
+          FTP_USERNAME: ${{ secrets.CPANEL_FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.CPANEL_FTP_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          : "${FTP_HOST:?Missing FTP_HOST}" "${FTP_REMOTE_DIR:?Missing FTP_REMOTE_DIR}"
-          : "${FTP_USERNAME:?Missing FTP_USERNAME}" "${LFTP_PASSWORD:?Missing FTP_PASSWORD}"
-          port=${FTP_PORT:-21}
+          : "${FTP_HOST:?Missing CPANEL_FTP_HOST}"
+          : "${FTP_USERNAME:?Missing CPANEL_FTP_USER}" "${LFTP_PASSWORD:?Missing CPANEL_FTP_PASSWORD}"
           [[ "$FTP_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          [[ "$port" =~ ^[0-9]{1,5}$ ]]
-          [[ "$FTP_REMOTE_DIR" =~ ^[a-zA-Z0-9._/-]+$ && "$FTP_REMOTE_DIR" != / ]]
-          [[ "/$FTP_REMOTE_DIR/" != *"/../"* ]]
-          (( 10#$port >= 1 && 10#$port <= 65535 ))
           sudo apt-get update -qq
           sudo apt-get install -y -qq lftp
-          lftp --env-password -u "$FTP_USERNAME" -p "$port" "ftp://$FTP_HOST" <<LFTP
+          lftp --env-password -u "$FTP_USERNAME" "ftp://$FTP_HOST" <<LFTP
           set cmd:fail-exit true
           set ftp:ssl-force true
           set ftp:ssl-protect-data true
           set ssl:verify-certificate true
           set net:max-retries 2
-          cd "$FTP_REMOTE_DIR"
+          cd farmland/api
           mirror --reverse /tmp/farmland-upload/ .
           bye
           LFTP
