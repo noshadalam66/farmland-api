@@ -1,3 +1,4 @@
+import { registerFarmRegistrationRoutes, type FarmRegistrationStore } from './farm-registration.js';
 import { AdMobVerifier, type RewardedAds } from './rewarded-ads.js';
 import type { EmailIdentity, EmailVerification } from './email-verification.js';
 import { townDistricts, townNetworkKinds } from './town-networks.js';
@@ -38,6 +39,7 @@ type FarmServices = {
   store: Pick<FarmStore, 'load' | 'execute'>;
   leaderboard?: LeaderboardRoutes;
   worldStore?: WorldRoutes;
+  farmRegistration?: FarmRegistrationStore;
   profileStore?: Pick<ProfileStore, 'load' | 'save'>;
   accountStore?: Pick<AccountStore, 'erased' | 'erase'>;
   emailVerification?: Pick<EmailVerification, 'verified' | 'request' | 'confirm'>;
@@ -237,6 +239,7 @@ export function createApp(services?: FarmServices, webOrigin?: string, basePath 
       });
     }
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
+    if (services.farmRegistration) registerFarmRegistrationRoutes(farmApi, services.farmRegistration);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));
     if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks, services.terrainStorage);
