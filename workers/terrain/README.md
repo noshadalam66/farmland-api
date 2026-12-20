@@ -230,3 +230,33 @@ The staging download script uses `FARMLAND_TERRAIN_PILOT=lake-natoma`.
 New terrain manifests carry SHA-256 digests for each elevation and water
 file. The Unity client checks them before creating meshes. Saved worlds
 generated before checksums were introduced can still load.
+
+### Expansion fields and source roads
+
+New artifacts carry an `expansionSite` alongside `starterSite`. The worker
+finds the closest separate four-cell square inside the world boundary that
+passes the same dry-ground and slope checks. If no suitable square can be
+verified, the expansion stays usable through the existing farm controls.
+Ownership and crop state continue to come from the existing farm save.
+
+Set `roads.source` and `roads.sourceId` in the terrain region configuration
+to a licensed, georeferenced line dataset such as a regional Census
+TIGER/Line roads extract. The worker clips the reprojected lines to the
+world boundary and includes a bounded `roads.paths` layer in the manifest.
+This layer is separate from player-built town roads.
+
+For an existing world, run the upgrade against its published local
+artifact directory. Pass the region's road source when it is available.
+
+```sh
+python3 workers/terrain/upgrade_geography.py /path/to/terrain/WORLD_ID/ARTIFACT_ID \
+  --road-source /path/to/region/roads.gpkg --road-source-id region-roads/2024
+```
+
+Omit both road flags to upgrade the expansion footprint alone. Repeated
+runs preserve the existing expansion site and can refresh roads from the
+selected dataset. The script rewrites only the manifest and leaves world
+IDs, chunks, and database rows intact. The Flutter app picks up the revised
+manifest on its next online terrain load. If the deployment serves the
+manifest exclusively from object storage, publish the updated manifest
+there as well.

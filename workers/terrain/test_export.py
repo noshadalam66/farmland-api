@@ -11,6 +11,7 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 
 from export import export, find_starter_site, terrain_overview
+from upgrade_geography import upgrade
 
 gdal.UseExceptions()
 
@@ -41,6 +42,55 @@ class TerrainExportTest(unittest.TestCase):
         self.assertIsNone(find_starter_site(steep, 10, dry))
         self.assertIsNone(find_starter_site(flat, 10, np.ones_like(dry)))
         self.assertIsNone(find_starter_site(flat, 10, None))
+
+    def test_geographic_expansion_and_roads_upgrade_existing_artifact(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            crs = osr.SpatialReference()
+            crs.ImportFromProj4("+proj=aeqd +lat_0=25 +lon_0=51 +datum=WGS84 +units=m +no_defs")
+            src = root / "source.tif"
+            grid = gdal.GetDriverByName("GTiff").Create(str(src), 64, 64, 1, gdal.GDT_Float32)
+            grid.SetProjection(crs.ExportToWkt())
+            grid.SetGeoTransform((-800, 25, 0, 800, 0, -25))
+            grid.GetRasterBand(1).Fill(20)
+            grid = None
+
+            water = root / "water.gpkg"
+            vector = ogr.GetDriverByName("GPKG").CreateDataSource(str(water))
+            vector.CreateLayer("water", crs, ogr.wkbPolygon)
+            vector = None
+
+            roads = root / "roads.gpkg"
+            vector = ogr.GetDriverByName("GPKG").CreateDataSource(str(roads))
+            layer = vector.CreateLayer("roads", crs, ogr.wkbMultiLineString)
+            feature = ogr.Feature(layer.GetLayerDefn())
+            feature.SetGeometry(ogr.CreateGeometryFromWkt(
+                "MULTILINESTRING ((-700 200, 700 200), (-700 -410,700 -410))"
+            ))
+            self.assertEqual(layer.CreateFeature(feature), ogr.OGRERR_NONE)
+            vector = None
+
+            output = root / "world"
+            boundary = [{"east": east, "north": north} for east, north in
+                        [(-400, 350), (400, 350), (400, -350), (-400, -350)]]
+            export(src, "dem", 25, 51, 1, output, water, "water",
+                   road_source=roads, road_source_id="roads", boundary=boundary)
+            path = output / "manifest.json"
+            fresh = json.loads(path.read_text())
+            self.assertEqual(len(fresh["roads"]["paths"]), 1)
+            for east, north in fresh["roads"]["paths"][0]:
+                self.assertAlmostEqual(abs(east), 400)
+                self.assertAlmostEqual(north, 200)
+            starter, expansion = fresh["starterSite"], fresh["expansionSite"]
+            self.assertGreater(max(abs(starter[key] - expansion[key])
+                                   for key in ("eastMeters", "northMeters")), starter["footprintMeters"])
+
+            legacy = {key: value for key, value in fresh.items() if key not in ("roads", "expansionSite")}
+            path.write_text(json.dumps(legacy))
+            upgrade(output, roads, "roads")
+            self.assertEqual(json.loads(path.read_text()), fresh)
+            upgrade(output, roads, "roads")
+            self.assertEqual(json.loads(path.read_text()), fresh)
 
     def test_chunks_share_edges_and_reject_missing_coverage(self):
         with TemporaryDirectory() as temp_dir:
