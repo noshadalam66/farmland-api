@@ -6,7 +6,14 @@ assert.ok(process.env.FARM_API_ORIGIN, 'Set FARM_API_ORIGIN.');
 const origin = new URL(process.env.FARM_API_ORIGIN);
 assert.ok(origin.protocol === 'https:' ||
   (origin.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(origin.hostname)));
-assert.equal(origin.origin, process.env.FARM_API_ORIGIN, 'Supply an API origin without a path.');
+assert.ok(!origin.username && !origin.password && !origin.search && !origin.hash,
+  'Supply an API base URL without credentials, a query, or a fragment.');
+const apiBase = origin.href.replace(/\/+$/, '');
+const apiUrl = (path) => apiBase + path;
+const webOrigin = process.env.WEB_ORIGIN;
+if (origin.protocol === 'https:') assert.ok(webOrigin, 'Set WEB_ORIGIN to the deployed browser origin.');
+if (webOrigin) assert.equal(new URL(webOrigin).origin, webOrigin, 'Supply a Web origin without a path.');
+const crossOrigin = Boolean(webOrigin && webOrigin !== origin.origin);
 
 const sessions = ['WEB', 'ANDROID', 'IOS'].map((platform) => {
   const token = process.env[`FARMLAND_${platform}_ID_TOKEN`];
@@ -26,10 +33,9 @@ assert.ok(sessions.every(({ identity }) => identity.sub === sessions[0].identity
   identity.aud === sessions[0].identity.aud), 'Use the same Firebase account and project on all platforms.');
 
 async function get(session, path, browser = false) {
-  const webOrigin = process.env.WEB_ORIGIN;
   const headers = { authorization: `Bearer ${session.token}` };
   if (browser) headers.origin = webOrigin;
-  const response = await fetch(origin.origin + path, {
+  const response = await fetch(apiUrl(path), {
     headers, redirect: 'error', signal: AbortSignal.timeout(15_000),
   });
   assert.equal(response.status, 200, `${session.platform} ${path}`);
@@ -38,7 +44,7 @@ async function get(session, path, browser = false) {
 }
 
 async function snapshot(session) {
-  const browser = session.platform === 'WEB' && Boolean(process.env.WEB_ORIGIN);
+  const browser = session.platform === 'WEB' && crossOrigin;
   const [farm, world, manifest, profile, parcels] = await Promise.all(
     ['/v1/farm', '/v1/world', '/v1/world/terrain/manifest.json', '/v1/profile', '/v1/world/parcels']
       .map(async (path) => (await get(session, path, browser)).json()),
@@ -87,19 +93,16 @@ async function snapshot(session) {
   } };
 }
 
-const ready = await fetch(origin.origin + '/readyz', { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+const ready = await fetch(apiUrl('/readyz'), { redirect: 'error', signal: AbortSignal.timeout(15_000) });
 assert.equal(ready.status, 200, 'The staging API is not ready.');
-if (origin.protocol === 'https:') assert.ok(process.env.WEB_ORIGIN, 'Set WEB_ORIGIN to exercise browser CORS.');
-if (process.env.WEB_ORIGIN) {
-  const web = new URL(process.env.WEB_ORIGIN);
-  assert.equal(web.origin, process.env.WEB_ORIGIN, 'Supply a Web origin without a path.');
-  const preflight = await fetch(origin.origin + '/v1/farm/commands', {
+if (crossOrigin) {
+  const preflight = await fetch(apiUrl('/v1/farm/commands'), {
     method: 'OPTIONS', redirect: 'error', signal: AbortSignal.timeout(15_000),
-    headers: { origin: web.origin, 'access-control-request-method': 'POST',
+    headers: { origin: webOrigin, 'access-control-request-method': 'POST',
       'access-control-request-headers': 'authorization,content-type' },
   });
   assert.equal(preflight.status, 204, 'Web command CORS preflight failed.');
-  assert.equal(preflight.headers.get('access-control-allow-origin'), web.origin);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), webOrigin);
 }
 
 const [web, android, ios] = await Promise.all(sessions.map(snapshot));
