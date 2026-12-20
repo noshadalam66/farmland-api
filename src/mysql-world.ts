@@ -10,10 +10,12 @@ type Artifact = RowDataPacket & { worldId: string; artifactId: string; areaKm2: 
 async function readWorld(client: Pool | PoolConnection, uid: string) {
   const [[row]] = await client.execute<WorldRow[]>(
     `SELECT world_id AS worldId, request_id AS requestId, latitude, longitude, area_km2 AS areaKm2,
-     side_meters AS sideMeters, status, boundary, created_at AS createdAt, failure_code AS failureCode
+     side_meters AS sideMeters, status, boundary, created_at AS createdAt, failure_code AS failureCode, generation_stage AS generationStage
      FROM world_requests WHERE player_uid = ?`, [uid]);
   if (!row) return undefined;
-  return { ...row, boundary: typeof row.boundary === 'string' ? JSON.parse(row.boundary) : row.boundary };
+  const { generationStage, ...world } = row;
+  return { ...world, boundary: typeof world.boundary === 'string' ? JSON.parse(world.boundary) : world.boundary,
+    ...(world.status === 'generating' && generationStage ? { generationStage } : {}) };
 }
 
 export class MySqlWorldStore implements WorldRoutes {
@@ -112,7 +114,7 @@ export class MySqlWorldStore implements WorldRoutes {
   cancel(uid: string, requestId: string) {
     return this.transaction(async (client) => {
       await client.execute(
-        `UPDATE world_requests SET status = 'failed', failure_code = 'terrain_cancelled',
+        `UPDATE world_requests SET status = 'failed', failure_code = 'terrain_cancelled', generation_stage = NULL,
            lease_id = NULL, lease_expires_at = NULL
          WHERE player_uid = ? AND request_id = ? AND status IN ('queued', 'generating')`, [uid, requestId]);
       return readWorld(client, uid);
@@ -135,7 +137,7 @@ export class MySqlWorldStore implements WorldRoutes {
     return this.transaction(async (client) => {
       const [update] = await client.execute<ResultSetHeader>(
         `UPDATE world_requests SET request_id = ?, latitude = ?, longitude = ?, area_km2 = ?, side_meters = ?,
-           boundary = ?, status = 'queued', failure_code = NULL, created_at = UTC_TIMESTAMP(6)
+           boundary = ?, status = 'queued', generation_stage = NULL, failure_code = NULL, created_at = UTC_TIMESTAMP(6)
          WHERE player_uid = ? AND request_id = ? AND status = 'failed' AND request_id <> ?`,
         [selection.requestId, selection.latitude, selection.longitude, selection.areaKm2,
           selection.sideMeters ?? null, selection.boundary ? JSON.stringify(selection.boundary) : null,

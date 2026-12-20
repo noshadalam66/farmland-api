@@ -1,7 +1,11 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from osgeo import gdal, ogr, osr
@@ -52,7 +56,15 @@ class TerrainExportTest(unittest.TestCase):
             grid = None
 
             output = root / "world"
-            export(src, "test-dem/1", 25, 51, 4, output)
+            progress = StringIO()
+            with patch.dict(os.environ, {"FARMLAND_TERRAIN_PROGRESS": "1"}), redirect_stdout(progress):
+                export(src, "test-dem/1", 25, 51, 4, output)
+            self.assertEqual(progress.getvalue().splitlines(), [
+                "FARMLAND_STAGE fetching_datasets",
+                "FARMLAND_STAGE generating_heightmap",
+                "FARMLAND_STAGE building_chunks",
+                "FARMLAND_STAGE placing_starter_farm",
+            ])
             manifest = json.loads((output / "manifest.json").read_text())
             self.assertEqual(len(manifest["chunks"]), 4)
             self.assertEqual(manifest["samplesPerChunkAxis"], 33)

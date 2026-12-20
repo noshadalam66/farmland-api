@@ -623,3 +623,13 @@ checks include the supply tables.
   building costs the same in total as buying the inputs during construction.
 - Existing clients can continue to plant and build at catalogue prices when
   their supply stock is empty.
+
+## Terrain worker milestones
+
+Import `mysql/terrain-generation-stage.sql` from the database repo before
+deploying the API. Deploy the updated `workers/terrain/export.py` with the
+worker. On MySQL, the queued job starts at boundary validation, then the
+exporter reports dataset loading, heightmap generation, chunk output, and
+starter placement. The owning player's world response exposes the current
+milestone for the active lease. A cancelled, superseded, or expired lease
+cannot update the replacement job. Older exporters leave the initial milestone in place until the job finishes.

@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 
@@ -264,6 +265,19 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     if (water_source is None) != (water_source_id is None) or (water_source_id is not None and not water_source_id.strip()):
         raise ValueError("Supply both a water polygon dataset and its versioned identifier.")
 
+    report_progress = output is not None and os.environ.get("FARMLAND_TERRAIN_PROGRESS") == "1"
+
+    def stage(name):
+        if report_progress:
+            print("FARMLAND_STAGE " + name, flush=True)
+
+    chunks_per_axis = math.isqrt(area_km2)
+    if side_meters is not None and (not isinstance(side_meters, int) or not 500 <= side_meters <= 3000
+                                    or (side_meters + CHUNK_METERS - 1) // CHUNK_METERS != chunks_per_axis):
+        raise ValueError("Custom boundary width does not match the tile layout.")
+    extent = side_meters if side_meters is not None else chunks_per_axis * CHUNK_METERS
+    polygon = boundary_polygon(boundary, extent)
+    stage("fetching_datasets")
     gdal.UseExceptions()
     raster = gdal.Open(str(source))
     if raster.RasterCount != 1 or raster.GetSpatialRef() is None:
@@ -273,16 +287,11 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     local = osr.SpatialReference()
     local.ImportFromProj4(f"+proj=aeqd +lat_0={latitude} +lon_0={longitude} +datum=WGS84 +units=m +no_defs")
 
-    chunks_per_axis = math.isqrt(area_km2)
-    if side_meters is not None and (not isinstance(side_meters, int) or not 500 <= side_meters <= 3000
-                                    or (side_meters + CHUNK_METERS - 1) // CHUNK_METERS != chunks_per_axis):
-        raise ValueError("Custom boundary width does not match the tile layout.")
-    extent = side_meters if side_meters is not None else chunks_per_axis * CHUNK_METERS
-    polygon = boundary_polygon(boundary, extent)
     spacing = extent / (chunks_per_axis * CELLS_PER_CHUNK)
     samples = chunks_per_axis * CELLS_PER_CHUNK + 1
     # GDAL bounds describe pixel edges. Extend half a cell to sample the mesh boundary.
     edge = (extent + spacing) / 2
+    stage("generating_heightmap")
     grid = gdal.Warp(
         "", raster, format="MEM", dstSRS=local.ExportToWkt(),
         outputBounds=(-edge, -edge, edge, edge), width=samples, height=samples,
@@ -300,8 +309,8 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
     land_cover = summarize_land_cover(land_cover_source, land_cover_source_id, local, edge, samples) \
         if land_cover_source is not None else None
     overview = terrain_overview(heights, spacing, water)
-    starter_site = find_starter_site(heights, spacing, water, polygon)
     if output is None:
+        starter_site = find_starter_site(heights, spacing, water, polygon)
         preview_cells = 8
         step = (heights.shape[0] - 1) // preview_cells
         preview_grid = {
@@ -312,14 +321,7 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
         return {"sourceId": source_id, "waterSourceId": water_source_id, "overview": overview,
                 "starterSite": starter_site, "previewGrid": preview_grid, **({"landCover": land_cover} if land_cover is not None else {}), **({"geography": geography} if geography is not None else {})}
 
-    parcels = parcel_grid(heights, spacing, water, starter_site, polygon)
-    if (parcel_soil_source is None) != (parcel_soil_source_id is None):
-        raise ValueError("Supply both a parcel soil layer and its identifier.")
-    if parcel_soil_source is not None:
-        add_parcel_soils(parcels, parcel_soil_source, parcel_soil_source_id, local)
-    if road_source is not None:
-        add_road_distances(parcels, road_source, local, extent)
-
+    stage("building_chunks")
     chunks = []
     output.mkdir()
     try:
@@ -342,6 +344,16 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
                     chunk["waterFile"] = water_filename
                     chunk["waterSha256"] = sha256(water_bytes).hexdigest()
                 chunks.append(chunk)
+
+        stage("placing_starter_farm")
+        starter_site = find_starter_site(heights, spacing, water, polygon)
+        parcels = parcel_grid(heights, spacing, water, starter_site, polygon)
+        if (parcel_soil_source is None) != (parcel_soil_source_id is None):
+            raise ValueError("Supply both a parcel soil layer and its identifier.")
+        if parcel_soil_source is not None:
+            add_parcel_soils(parcels, parcel_soil_source, parcel_soil_source_id, local)
+        if road_source is not None:
+            add_road_distances(parcels, road_source, local, extent)
 
         manifest = {
             "version": 1,

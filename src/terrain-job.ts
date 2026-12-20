@@ -4,9 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { Pool } from 'pg';
 import { geographyArguments, selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
+
+export const terrainGenerationStages = [
+  'validating_boundary', 'fetching_datasets', 'generating_heightmap', 'building_chunks', 'placing_starter_farm',
+] as const;
+export type TerrainGenerationStage = typeof terrainGenerationStages[number];
 
 export type TerrainLease = {
   worldId: string;
@@ -76,6 +82,7 @@ async function complete(pool: Pool, job: TerrainLease, result: TerrainResult, pu
 export type TerrainResult = { failureCode: string | null };
 export type TerrainQueue = {
   claim(): Promise<TerrainLease | undefined>;
+  advance?(job: TerrainLease, stage: TerrainGenerationStage): Promise<void>;
   complete(job: TerrainLease, result: TerrainResult, publish: () => Promise<void>): Promise<boolean>;
 };
 
@@ -89,9 +96,11 @@ export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJo
   const source = selectTerrainSource(config, job.latitude, job.longitude);
   let failureCode: string | null = source ? null : 'terrain_outside_coverage';
   if (source) {
+    let progress = Promise.resolve();
     try {
       await mkdir(parent, { recursive: true });
-      await run(config.python, [
+      const advance = queue.advance?.bind(queue);
+      const exportTask = run(config.python, [
         config.exporter, source.source, output, '--source-id', source.sourceId,
         '--latitude', String(job.latitude), '--longitude', String(job.longitude),
         '--area-km2', String(job.areaKm2),
@@ -99,10 +108,30 @@ export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJo
         ...geographyArguments(source),
         ...boundaryArguments(job.boundary),
         ...(source.water ? ['--water-source', source.water.source, '--water-source-id', source.water.sourceId] : []),
-      ], { timeout: 120_000, killSignal: 'SIGKILL' });
+      ], { timeout: 120_000, killSignal: 'SIGKILL',
+        ...(advance ? { env: { ...process.env, FARMLAND_TERRAIN_PROGRESS: '1' } } : {}),
+      });
+      if (advance && exportTask.child.stdout) {
+        let last = 0;
+        createInterface({ input: exportTask.child.stdout }).on('line', (line) => {
+          const index = terrainGenerationStages.findIndex((stage) => line === 'FARMLAND_STAGE ' + stage);
+          if (index <= last) return;
+          last = index;
+          progress = progress.then(async () => {
+            try {
+              await advance(job, terrainGenerationStages[index]);
+            } catch {
+              console.warn(JSON.stringify({ event: 'terrain_progress_update_failed', worldId: job.worldId }));
+            }
+          });
+        });
+      }
+      await exportTask;
     } catch (error) {
       const exitCode = (error as { code?: number | string }).code;
       failureCode = exitCode === 3 ? 'terrain_outside_coverage' : 'terrain_export_failed';
+    } finally {
+      await progress;
     }
   }
 
