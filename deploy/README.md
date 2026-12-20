@@ -107,7 +107,9 @@ used for the test.
 Use the release builds with the same API and Firebase project. Prepare one
 staging account with a ready world, some inventory, and a planted crop or
 active production timer. Pause writes from the test devices during the
-comparison. Set `FARM_API_ORIGIN`, `WEB_ORIGIN`, and three independently
+comparison. Set `FARM_API_ORIGIN` to the full API base URL, including any
+mount path such as `https://gamenji.com/farmland/api`. Set `WEB_ORIGIN`
+to the browser origin without a path. Provide three independently
 issued tokens for the same account as `FARMLAND_WEB_ID_TOKEN`,
 `FARMLAND_ANDROID_ID_TOKEN`, and `FARMLAND_IOS_ID_TOKEN`. Supply tokens
 through environment variables and keep them out of output and shell history.
