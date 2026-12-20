@@ -1,3 +1,4 @@
+import type { TerrainGenerationStage } from './terrain-job.js';
 import type { MySqlWorldStore } from './mysql-world.js';
 import type { TownRoute } from './town-geography.js';
 import { boundarySchema, validPolygon } from './world-boundary.js';
@@ -20,6 +21,7 @@ export type WorldRequest = Omit<WorldSelection, "sideMeters"> & {
   status: 'queued' | 'generating' | 'ready' | 'failed';
   createdAt: Date;
   failureCode: string | null;
+  generationStage?: TerrainGenerationStage;
 };
 
 const areaProperties = {

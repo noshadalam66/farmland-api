@@ -21,7 +21,7 @@ export function createMySqlTerrainQueue(pool: Pool): TerrainQueue {
         }
         const leaseId = randomUUID();
         await client.execute(
-          `UPDATE world_requests SET status = 'generating', lease_id = ?,
+          `UPDATE world_requests SET status = 'generating', generation_stage = 'validating_boundary', lease_id = ?,
            lease_expires_at = UTC_TIMESTAMP(6) + INTERVAL 5 MINUTE WHERE world_id = ?`,
           [leaseId, job.worldId],
         );
@@ -35,6 +35,12 @@ export function createMySqlTerrainQueue(pool: Pool): TerrainQueue {
         client.release();
       }
     },
+    async advance(job, stage) {
+      await pool.execute(
+        `UPDATE world_requests SET generation_stage = ?
+         WHERE world_id = ? AND lease_id = ? AND status = 'generating'
+           AND lease_expires_at > UTC_TIMESTAMP(6)`, [stage, job.worldId, job.leaseId]);
+    },
     async complete(job, result, publish) {
       const client = await pool.getConnection();
       try {
@@ -45,7 +51,7 @@ export function createMySqlTerrainQueue(pool: Pool): TerrainQueue {
         if (rows.length) {
           await publish();
           await client.execute(
-            `UPDATE world_requests SET status = ?, lease_id = NULL, lease_expires_at = NULL,
+            `UPDATE world_requests SET status = ?, generation_stage = NULL, lease_id = NULL, lease_expires_at = NULL,
              artifact_id = ?, failure_code = ? WHERE world_id = ? AND lease_id = ?`,
             [result.failureCode ? 'failed' : 'ready', result.failureCode ? null : job.leaseId,
               result.failureCode, job.worldId, job.leaseId],
