@@ -1,5 +1,5 @@
 import { ProductionStock, isMaterial, materialPrices, maximumPurchase, maximumStock, type Material, type SupplyCode } from './production-stock.js';
-import { mappedTownSites } from './town-geography.js';
+import { mappedTownSites, townSitePositions, type TownPoint } from './town-geography.js';
 import type { Pool as MySqlPool, PoolConnection } from 'mysql2/promise';
 import { mysqlFarmQuery, readMySqlFarmContext, readMySqlProgression } from './mysql-farm-state.js';
 import { appendMySqlWalletEntry, insertMySqlFarmReceipt, readMySqlEconomyMetrics, saveMySqlFarmResponse } from './mysql-farm-receipt.js';
@@ -229,7 +229,7 @@ function readSavedState(state: SavedFarmState): FarmState {
     inventory: { corn: 0, rice: 0, milk: 0, eggs: 0, flour: 0, bread: 0, ...state.inventory },
     mill: state.mill ?? millState(null),
     bakery: state.bakery ? { ...state.bakery, queuedReadyAt: state.bakery.queuedReadyAt ?? null } : bakeryState(null, state.mill?.owned === true),
-    town: townState(state.town?.buildings ?? [], new Date(state.serverTime), state.town?.budget?.paid, state.town?.zoning, state.town?.networks?.settings),
+    town: state.town?.geographicServices ? state.town : townState(state.town?.buildings ?? [], new Date(state.serverTime), state.town?.budget?.paid, state.town?.zoning, state.town?.networks?.settings),
     townOrders: state.townOrders ?? orderState(new Date(state.serverTime), state.town ?? { residents: 0 }, []),
     wallet: state.wallet ?? { coins: 0 },
     market: { ...state.market, sellPrices: { ...sellPrices, ...state.market?.sellPrices } },
@@ -332,8 +332,8 @@ function plotState(plot: PlotRow | undefined, now: Date): PlotState {
   };
 }
 
-function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], orderOutcomes: TownOrderOutcome[], expansion?: PlotRow, grades: CropGrades = {}, processedAnimals: Animal[] = [], industry?: Industry, paid = false, biome?: string): FarmState {
-  const town = townState(buildings, now, paid, farm.town_zoning ?? {}, farm.town_networks ?? {});
+function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], orderOutcomes: TownOrderOutcome[], expansion?: PlotRow, grades: CropGrades = {}, processedAnimals: Animal[] = [], industry?: Industry, paid = false, biome?: string, townPositions?: ReadonlyMap<string, TownPoint>): FarmState {
+  const town = townState(buildings, now, paid, farm.town_zoning ?? {}, farm.town_networks ?? {}, townPositions);
   const adaptation = regionalAdaptation(biome, farm.regional_adaptations ?? [], Boolean(expansion) && farm.starter_parcel_owned);
   const regionalWeather = regionalForecast(biome, now, adaptation?.owned);
   const coastal = coastalState(biome, now, farm);
@@ -464,6 +464,12 @@ export class FarmStore {
     return selectTerrainSource(this.terrainSources, latitude, longitude)?.geography?.biome;
   }
 
+  private async townPositions(client: FarmConnection, uid: string, needed: boolean) {
+    if (!needed || !this.terrainRoot || !('execute' in client)) return undefined;
+    const land = await loadWorldParcels(client, this.terrainRoot, uid);
+    return land ? townSitePositions(land.parcels) : undefined;
+  }
+
   async load(playerUid: string): Promise<FarmState> {
     if ('getConnection' in this.pool) {
       const client = await this.pool.getConnection();
@@ -479,7 +485,8 @@ export class FarmStore {
         const stock = await ProductionStock.load(client, playerUid);
         const state = applyEconomy(snapshot(farm, now, context.animals, context.breeding, context.mill, context.bakery,
           context.buildings, context.orderOutcomes, expansion, grades, context.processed, context.industry,
-          context.paid, this.biome(context.latitude, context.longitude)), farm, economy, now, stock);
+          context.paid, this.biome(context.latitude, context.longitude),
+          await this.townPositions(client, playerUid, context.buildings.some((building) => Boolean(building.site)))), farm, economy, now, stock);
         state.progression = progressionState(context.progression, context.seasonal, now, farm.progression_gates, farm.prestige);
         await client.commit();
         return state;
@@ -631,8 +638,10 @@ export class FarmStore {
     const grades = await this.cropGrades(client, playerUid, farm);
     const economy = await this.economyMetrics(client, playerUid, now);
     const stock = mysql ? await ProductionStock.load(client, playerUid) : undefined;
+    const townPositions = await this.townPositions(client, playerUid,
+      buildings.some((building) => Boolean(building.site)) || command.action === 'build_town' && Boolean(command.townSite));
     const state = applyEconomy(snapshot(farm, now, animals, breeding, mill, bakery, buildings, orderOutcomes,
-      expansion, grades, processed, industry, paid, biome), farm, economy, now, stock);
+      expansion, grades, processed, industry, paid, biome, townPositions), farm, economy, now, stock);
     const progressAtStart = progressionState(progression, seasonal, now, farm.progression_gates, farm.prestige);
     state.progression = progressAtStart;
     const { rows: [previous] } = await farmQuery<{
@@ -1408,7 +1417,7 @@ export class FarmStore {
     const resultGrades = await this.cropGrades(client, playerUid, updated);
     const response = applyEconomy(snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery,
       updatedBuildings, updatedOrderOutcomes, updatedExpansion, resultGrades,
-      updatedProcessed, updatedIndustry, updatedPaid, biome), updated, economy, now, stock);
+      updatedProcessed, updatedIndustry, updatedPaid, biome, townPositions), updated, economy, now, stock);
     response.progression = progressionState(progression, { ...seasonal, claimed: seasonal.claimed || claimedSeason !== null,
       dailyClaimed: seasonal.dailyClaimed || (questPeriod !== null && command.action === 'claim_daily_quest'),
       weeklyClaimed: seasonal.weeklyClaimed || (questPeriod !== null && command.action === 'claim_weekly_quest') },

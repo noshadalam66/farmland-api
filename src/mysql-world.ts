@@ -54,13 +54,11 @@ export class MySqlWorldStore implements WorldRoutes {
       const current = states.get(site.site);
       return { ...site, occupiedBy: current?.occupiedBy ?? null, rotation: current?.rotation ?? 0 };
     });
-    // Render the service allocation the town simulation actually reports.
-    // Coverage denotes a district's served mapped home sites, not a measured radius.
-    const coverage = (town?.networks.districts ?? []).flatMap((district) =>
-      (['health', 'education', 'jobs'] as const).flatMap((kind) =>
-        district.services[kind].supplied === 0 || district.services[kind].shortfall > 0 ? [] : sites.filter(({ site, occupiedBy }) =>
-          states.get(site)?.district === district.district && occupiedBy !== null &&
-          (town?.catalog[occupiedBy].housing ?? 0) > 0).map(({ points }) => ({ kind, points }))));
+    const footprints = new Map(sites.map(({ site, points }) => [site, points]));
+    const coverage = (town?.geographicServices?.homes ?? []).flatMap((service) => {
+      const points = footprints.get(service.site);
+      return points && service.supplied > 0 ? [{ ...service, points }] : [];
+    });
     return { ...land, townGeography: {
       version: 1, sites, coverage,
       networks: routes.filter(({ points }) => points.length > 0),

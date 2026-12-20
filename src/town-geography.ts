@@ -41,6 +41,15 @@ export function mappedTownSites(parcels: TerrainParcel[]) {
   });
 }
 
+export function townSitePositions(parcels: TerrainParcel[]) {
+  const sites = mappedTownSites(parcels);
+  if (!sites.length) return undefined;
+  return new Map(sites.map(({ site, points }) => [site, {
+    east: (points[0].east + points[2].east) / 2,
+    north: (points[0].north + points[2].north) / 2,
+  }]));
+}
+
 // A segment may cross an owned parcel boundary, but the entire line must be
 // covered by terrain flagged eligible in the generated parcel manifest.
 export function routeFitsTerrain(points: TownPoint[], parcels: TerrainParcel[]) {

@@ -101,6 +101,16 @@ test('MySQL serves authoritative economy details and protects routes and public 
   const footprint = (await read('/world/parcels')).townGeography.sites.find(({ site }) => site === owned.site);
   assert.equal(footprint.occupiedBy, 'cottage');
   assert.equal(footprint.rotation, 90);
+  const clinic = map.sites.find(({ site, parcelCode }) =>
+    site.startsWith('healthcare:') && parcelCode === '0-0');
+  await pool.execute("UPDATE farm_town_buildings SET built_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE player_uid = ? AND kind = 'cottage'", [owner]);
+  await pool.execute("INSERT INTO farm_town_buildings (player_uid, kind, site_code) VALUES (?, 'clinic', ?)", [owner, clinic.site]);
+  const withClinic = (await read('/farm')).town;
+  assert.equal(withClinic.served.health, 3);
+  const covered = (await read('/world/parcels')).townGeography.coverage.find(({ kind }) => kind === 'health');
+  assert.equal(covered.site, owned.site);
+  assert.equal(covered.supplied, 3);
+  assert.deepEqual(covered.points, footprint.points);
   assert.equal((await call('PUT', routed, 'owner', route)).json().code, 'town_route_conflict');
   const outside = await call('PUT', routed, 'owner', { ...route, expectedRevision: 1,
     points: [points[0], { east: 300, north: 50 }] });
