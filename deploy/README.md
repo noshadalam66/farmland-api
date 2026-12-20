@@ -633,3 +633,23 @@ exporter reports dataset loading, heightmap generation, chunk output, and
 starter placement. The owning player's world response exposes the current
 milestone for the active lease. A cancelled, superseded, or expired lease
 cannot update the replacement job. Older exporters leave the initial milestone in place until the job finishes.
+
+## Geographic town service coverage
+
+On MySQL, when a town has mapped sites, the API uses the straight-line
+distance between home and provider footprints. The service radii are 350 m
+for pharmacies, 450 m for clinics, 550 m for workshops, 650 m for schools,
+950 m for logistics yards, 1,000 m for hospitals, and 1,200 m for colleges.
+Road and bridge access still gate service. Providers share their capacities
+across connected districts with west served first. The existing capacity
+bonus from upgrades and staffing applies once per provider. Matching can
+move a resident to a different reachable provider without removing service
+from that resident.
+
+Saves without a mapped town use the existing district model. Unlocated
+legacy buildings can participate without a radius check. Utility allocation
+and housing activation continue to use the existing rules. The farm
+snapshot's optional `town.geographicServices` exposes configured radii and
+supply per occupied mapped home. The world-parcels response uses the same
+allocation for its highlighted footprints. This change uses existing rows
+and terrain artifacts. It requires no SQL import.

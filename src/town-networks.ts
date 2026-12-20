@@ -17,7 +17,8 @@ export function roadAccess(settings: TownNetworks, district: TownDistrict, road:
 }
 
 export function townNetworkState(settings: TownNetworks, road: boolean, bridge: boolean,
-  coverage: Record<TownDistrict, Coverage>, capacity: Record<Utility | Service, number>) {
+  coverage: Record<TownDistrict, Coverage>, capacity: Record<Utility | Service, number>,
+  geographicSupply?: Record<TownDistrict, Record<Service, number>>) {
   const remaining = { ...capacity };
   const access = (district: TownDistrict, network: TownNetworkKind) => settings[`${district}:${network}`] !== false;
   const view = (district: TownDistrict) => {
@@ -31,7 +32,7 @@ export function townNetworkState(settings: TownNetworks, road: boolean, bridge: 
       return [kind, { enabled, connected: enabled && connected, demand, supplied, shortfall: demand - supplied }];
     })) as Record<Utility, { enabled: boolean; connected: boolean; demand: number; supplied: number; shortfall: number }>;
     const services = Object.fromEntries(serviceKinds.map((kind) => {
-      const supplied = connected ? Math.min(remaining[kind], residents) : 0;
+      const supplied = geographicSupply?.[district][kind] ?? (connected ? Math.min(remaining[kind], residents) : 0);
       remaining[kind] -= supplied;
       return [kind, { demand: residents, supplied, shortfall: residents - supplied }];
     })) as Record<Service, { demand: number; supplied: number; shortfall: number }>;
