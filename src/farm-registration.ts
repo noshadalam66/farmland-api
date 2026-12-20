@@ -3,7 +3,7 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 
 type Registration = RowDataPacket & { farmId: string; farmName: string };
 type Rank = RowDataPacket & {
-  farmId: string; farmName: string; rank: number; playerUid: string;
+  farmId: string; farmName: string; rank: number; playerUid: string; avatarPublicId: string | null;
   farms: number; fields: number; homes: number; hospitals: number; parks: number; buildings: number;
 };
 
@@ -73,16 +73,21 @@ export class FarmRegistrationStore {
          LEFT JOIN town USING (player_uid)
          LEFT JOIN parcels USING (player_uid)
        ), ranked AS (
-         SELECT sizes.*, COUNT(*) OVER () AS playerCount,
+         SELECT sizes.*, CASE WHEN avatar.visible AND preference.enabled AND exclusion.player_uid IS NULL
+             THEN preference.public_id ELSE NULL END AS avatarPublicId, COUNT(*) OVER () AS playerCount,
            RANK() OVER (ORDER BY farms + fields + buildings + homes + hospitals + parks DESC) AS rank,
            ROW_NUMBER() OVER (ORDER BY farms + fields + buildings + homes + hospitals + parks DESC, farmId) AS position
          FROM sizes
+         LEFT JOIN player_avatars AS avatar ON avatar.player_uid = sizes.playerUid
+         LEFT JOIN farm_leaderboard_preferences AS preference ON preference.player_uid = sizes.playerUid
+         LEFT JOIN farm_leaderboard_exclusions AS exclusion ON exclusion.player_uid = sizes.playerUid
        )
        SELECT * FROM ranked WHERE position <= 20 OR playerUid = ? ORDER BY position`, [uid]);
     const entry = (row: Rank) => ({
       farmId: row.farmId, farmName: row.farmName, rank: Number(row.rank),
       farms: Number(row.farms), fields: Number(row.fields), homes: Number(row.homes),
       hospitals: Number(row.hospitals), parks: Number(row.parks), buildings: Number(row.buildings),
+      ...(row.avatarPublicId ? { avatarPublicId: row.avatarPublicId } : {}),
     });
     const mine = rows.find((row) => row.playerUid === uid);
     return {

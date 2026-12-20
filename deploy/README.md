@@ -562,3 +562,40 @@ Direct ad redemption covers seed planting, parcels, livestock, factories and
 production facilities, selected farm equipment, and town construction.
 Consumable operations with refundable coin balances, such as prepaying a
 crop queue, can use coins from the bundle instead.
+
+## Geographic construction, economy and avatars on cPanel
+
+Import `mysql/town-routes-public-avatars.sql` from the database repository
+before deploying this API revision. Run `npm run check:mysql` after
+installing dependencies. The API readiness check requires the new tables.
+
+- `GET /v1/world/parcels` includes version 1 `townGeography` on MySQL
+  worlds with a generated parcel manifest. The API maps fixed site IDs to
+  deterministic footprints and returns saved building occupancy and rotation.
+  New mapped construction requires owned eligible terrain, with the existing
+  bridge site retaining its special rules. Service overlays show mapped
+  residential sites in districts the town simulation reports as fully served.
+- `PUT /v1/world/town/routes/:kind` saves one polyline per world and kind
+  (`road`, `water`, `power`, or `wastewater`). Send `worldId`,
+  `expectedRevision`, and an array of `{east, north}` metre offsets. Use
+  revision zero for a new route and the corresponding
+  `townGeography.routeRevisions` value thereafter. An empty array clears a
+  route while advancing its revision. Segments must stay inside owned,
+  buildable parcels. The route geometry is displayed separately from the
+  existing district capacity rules.
+- `GET /v1/farm` and current command responses expose version 1
+  `productionDetails`. Demand comes from the same rules as crop quotes.
+  One crop water unit represents one watering action. A factory utility unit
+  is a required connection to the in-game utilities service. Valuation is a
+  coin-denominated catalogue replacement estimate plus wallet and inventory.
+  Seed purchases still use existing planting and reservation rules.
+- `GET /v1/profile/avatar` and `PUT /v1/profile/avatar` manage an avatar
+  owned by the signed-in player. To save, send `pixels` (256 lowercase
+  hexadecimal palette indices in row-major order), `visible`, and
+  `expectedRevision` (zero for the first save). The palette in index order
+  is `#163b32 #2c5b43 #4e7c54 #84a261 #edc867 #f4a259 #b95d42 #77482d
+  #4a2e29 #fbf3dc #b9d8ca #7db9d7 #4278a2 #6f5d82 #bf8da8 #23252b`.
+  A signed-in viewer can read an opted-in avatar at
+  `GET /v1/profiles/:publicId/avatar` while its owner has leaderboard
+  visibility enabled and has not been excluded. Eligible Farm City
+  ranking entries include `avatarPublicId`.

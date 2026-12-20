@@ -1,3 +1,4 @@
+import { registerAvatarRoutes, type PublicAvatarStore } from './public-avatar.js';
 import { registerFarmRegistrationRoutes, type FarmRegistrationStore } from './farm-registration.js';
 import { AdMobVerifier, type RewardedAds } from './rewarded-ads.js';
 import type { EmailIdentity, EmailVerification } from './email-verification.js';
@@ -41,6 +42,7 @@ type FarmServices = {
   worldStore?: WorldRoutes;
   farmRegistration?: FarmRegistrationStore;
   profileStore?: Pick<ProfileStore, 'load' | 'save'>;
+  avatarStore?: Pick<PublicAvatarStore, 'load' | 'save' | 'readPublic'>;
   accountStore?: Pick<AccountStore, 'erased' | 'erase'>;
   emailVerification?: Pick<EmailVerification, 'verified' | 'request' | 'confirm'>;
   rewardedAds?: Pick<RewardedAds, 'status' | 'start' | 'watch' | 'record' | 'claim' | 'cancel'>;
@@ -240,6 +242,7 @@ export function createApp(services?: FarmServices, webOrigin?: string, basePath 
     }
     if (services.leaderboard) registerLeaderboardRoutes(farmApi, services.leaderboard);
     if (services.farmRegistration) registerFarmRegistrationRoutes(farmApi, services.farmRegistration);
+    if (services.avatarStore) registerAvatarRoutes(farmApi, services.avatarStore);
     if (services.profileStore) registerProfileRoutes(farmApi, services.profileStore);
     farmApi.get('/world/regions', async () => ({ regions: services.terrainRegions ?? [] }));
     if (services.worldStore) registerWorldRoutes(farmApi, services.worldStore, services.terrainRoot, services.terrainPreview, services.terrainLinks, services.terrainStorage);

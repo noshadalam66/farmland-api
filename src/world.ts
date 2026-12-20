@@ -1,3 +1,5 @@
+import type { MySqlWorldStore } from './mysql-world.js';
+import type { TownRoute } from './town-geography.js';
 import { boundarySchema, validPolygon } from './world-boundary.js';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -142,7 +144,8 @@ export class WorldStore {
   }
 }
 
-export type WorldRoutes = Pick<WorldStore, keyof WorldStore>;
+export type WorldRoutes = Pick<WorldStore, keyof WorldStore> &
+  Partial<Pick<MySqlWorldStore, 'saveTownRoute'>>;
 
 export function registerWorldRoutes(api: FastifyInstance, store: WorldRoutes, terrainRoot?: string, preview?: ReturnType<typeof createTerrainPreview>, links?: TerrainLinks, storage?: Pick<TerrainStorage, 'links' | 'removeWorld'>) {
   if (preview) {
@@ -169,6 +172,31 @@ export function registerWorldRoutes(api: FastifyInstance, store: WorldRoutes, te
     api.get('/world/parcels', async (request, reply) => {
       const land = await store.loadParcels(request.playerUid, terrainRoot);
       return land ?? reply.code(404).send({ code: 'world_parcels_unavailable' });
+    });
+
+    if (store.saveTownRoute) api.put<{
+      Params: { kind: TownRoute['kind'] };
+      Body: { worldId: string; expectedRevision: number; points: TownRoute['points'] };
+    }>('/world/town/routes/:kind', {
+      schema: {
+        params: { type: 'object', required: ['kind'], properties: {
+          kind: { enum: ['road', 'water', 'power', 'wastewater'] },
+        } },
+        body: { type: 'object', additionalProperties: false, required: ['worldId', 'expectedRevision', 'points'],
+          properties: {
+            worldId: selectionSchema.properties.requestId,
+            expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483646 },
+            points: { type: 'array', maxItems: 24, items: {
+              type: 'object', additionalProperties: false, required: ['east', 'north'],
+              properties: { east: { type: 'number', minimum: -1500, maximum: 1500 },
+                north: { type: 'number', minimum: -1500, maximum: 1500 } },
+            } },
+          } },
+      },
+    }, async (request, reply) => {
+      const route = await store.saveTownRoute!(request.playerUid, terrainRoot,
+        { ...request.body, worldId: request.body.worldId.toLowerCase(), kind: request.params.kind });
+      return 'code' in route ? reply.code(409).send(route) : route;
     });
 
     if (links || storage) {

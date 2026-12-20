@@ -1,3 +1,4 @@
+import { PublicAvatarStore } from './public-avatar.js';
 import { FarmRegistrationStore } from './farm-registration.js';
 import { createMySqlPool } from './mysql-pool.js';
 import { MySqlWorldStore } from './mysql-world.js';
@@ -89,8 +90,9 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
   store: farms,
   rewardedAds,
   leaderboard: mysql ? new MySqlLeaderboardStore(mysql, weights, regions) : new LeaderboardStore(postgres!, weights, regions),
-  worldStore: mysql ? new MySqlWorldStore(mysql) : new WorldStore(postgres!),
+  worldStore: mysql ? new MySqlWorldStore(mysql, async (uid) => (await farms.load(uid)).town) : new WorldStore(postgres!),
   farmRegistration: mysql ? new FarmRegistrationStore(mysql) : undefined,
+  avatarStore: mysql ? new PublicAvatarStore(mysql) : undefined,
   profileStore: mysql ? new MySqlProfileStore(mysql) : new ProfileStore(postgres!),
   terrainRoot: TERRAIN_ROOT,
   emailVerification,
@@ -107,6 +109,8 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
     if (mysql) {
       await mysql.query('SELECT 1 FROM account_write_locks LIMIT 1');
       await mysql.query('SELECT 1 FROM farm_registrations LIMIT 1');
+      await mysql.query('SELECT 1 FROM player_avatars LIMIT 1');
+      await mysql.query('SELECT 1 FROM world_town_routes LIMIT 1');
       await mysql.query("SELECT farm_progression_event('harvest')");
     }
     if (emailVerification) await query('SELECT 1 FROM player_email_verification LIMIT 1');

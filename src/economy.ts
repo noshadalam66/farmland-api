@@ -10,6 +10,13 @@ export type EconomyMetrics = {
 
 type TownDemand = { residents: number; served: { jobs: number; retail?: number }; wellbeing: number };
 
+export function cropDemand(crop: string, town: TownDemand, specialties: readonly string[] = []) {
+  const isFresh = crop === 'fruit' || crop === 'vegetables';
+  return 4 + (specialties.includes(crop) ? 2 : 0) + Math.floor(town.residents / 6) +
+    Math.floor(town.served.jobs / 4) + Math.floor((town.served.retail ?? 0) / 4) +
+    Number(isFresh && town.wellbeing >= 65);
+}
+
 export function localCropPrices<Crop extends string>(
   base: Record<Crop, number>, current: Record<Crop, number>, metrics: EconomyMetrics | undefined,
   town: TownDemand, stock: Record<Crop, number>, now: Date, specialties: readonly string[] = [],
@@ -21,8 +28,7 @@ export function localCropPrices<Crop extends string>(
   const established = town.residents >= 6;
   for (const crop of Object.keys(quotes) as Crop[]) {
     const isFresh = crop === 'fruit' || crop === 'vegetables';
-    const demand = 4 + (specialties.includes(crop) ? 2 : 0) + Math.floor(town.residents / 6) + Math.floor(town.served.jobs / 4)
-      + Math.floor((town.served.retail ?? 0) / 4) + Number(isFresh && town.wellbeing >= 65);
+    const demand = cropDemand(crop, town, specialties);
     const sold = metrics.sold[crop] ?? 0;
     const supplySurplus = stock[crop] >= demand * 3;
     const priority = established && sold < demand && !supplySurplus && (!isFresh || seasonalProduce);
