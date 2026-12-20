@@ -84,7 +84,7 @@ def contains_square(boundary, west, north, side):
     return bool(boundary.Contains(square))
 
 
-def find_starter_site(heights, spacing, water, boundary=None):
+def find_starter_site(heights, spacing, water, boundary=None, occupied=None):
     if water is None:
         return None
 
@@ -107,7 +107,16 @@ def find_starter_site(heights, spacing, water, boundary=None):
 
     center_row = (heights.shape[0] - 1) / 2
     center_column = (heights.shape[1] - 1) / 2
-    for index in np.argsort((rows + margin - center_row) ** 2 + (columns + margin - center_column) ** 2, kind="stable"):
+    target_east = occupied["eastMeters"] if occupied else 0
+    target_north = occupied["northMeters"] if occupied else 0
+    east_offsets = (columns + margin - center_column) * spacing - target_east
+    north_offsets = (center_row - rows - margin) * spacing - target_north
+    if occupied:
+        clearance = (occupied["footprintMeters"] + footprint) / 2 + spacing
+        suitable = (np.abs(east_offsets) >= clearance) | (np.abs(north_offsets) >= clearance)
+        rows, columns = rows[suitable], columns[suitable]
+        east_offsets, north_offsets = east_offsets[suitable], north_offsets[suitable]
+    for index in np.argsort(east_offsets ** 2 + north_offsets ** 2, kind="stable"):
         row, column = rows[index], columns[index]
         east = float((column + margin - center_column) * spacing)
         north = float((center_row - row - margin) * spacing)
@@ -154,7 +163,18 @@ def parcel_grid(heights, spacing, water, starter_site, boundary=None):
 ROAD_SEARCH_METERS = 1000
 
 
-def add_road_distances(parcels, source, local, extent):
+def road_lines(geometry):
+    if geometry.IsEmpty():
+        return
+    kind = ogr.GT_Flatten(geometry.GetGeometryType())
+    if kind == ogr.wkbLineString:
+        yield geometry
+    elif kind in (ogr.wkbMultiLineString, ogr.wkbGeometryCollection):
+        for index in range(geometry.GetGeometryCount()):
+            yield from road_lines(geometry.GetGeometryRef(index))
+
+
+def add_road_distances(parcels, source, local, extent, boundary=None):
     dataset = gdal.OpenEx(str(source), gdal.OF_VECTOR)
     if dataset is None or dataset.GetLayerCount() != 1:
         raise ValueError("Supply a single road line layer.")
@@ -177,12 +197,23 @@ def add_road_distances(parcels, source, local, extent):
         points.append(point)
         parcel["nearestRoadMeters"] = None
 
+    edge = extent / 2
+    clip = boundary if boundary is not None else ogr.CreateGeometryFromWkt(
+        f"POLYGON (({-edge} {edge}, {edge} {edge}, {edge} {-edge}, {-edge} {-edge}, {-edge} {edge}))")
+    paths = []
     for feature in layer:
         geometry = feature.GetGeometryRef()
         if geometry is None or geometry.IsEmpty():
             continue
         if geometry.Transform(to_local) != ogr.OGRERR_NONE:
             raise ValueError("Could not reproject road data.")
+        clipped = geometry.Simplify(2).Intersection(clip)
+        if clipped is None:
+            raise ValueError("Could not clip road data.")
+        for line in road_lines(clipped):
+            coordinates = [list(point[:2]) for point in line.GetPoints()]
+            if len(coordinates) >= 2:
+                paths.append((line.Length(), coordinates))
         for parcel, point in zip(parcels, points):
             distance = geometry.Distance(point)
             if distance < 0:
@@ -190,6 +221,15 @@ def add_road_distances(parcels, source, local, extent):
             nearest = parcel["nearestRoadMeters"]
             if distance <= ROAD_SEARCH_METERS and (nearest is None or distance < nearest):
                 parcel["nearestRoadMeters"] = round(distance, 1)
+
+    # Keep payload size bounded in dense city grids. Prefer longer linework.
+    paths.sort(key=lambda path: (-path[0], path[1]))
+    result, remaining = [], 8192
+    for _, coordinates in paths:
+        if len(coordinates) <= remaining:
+            result.append(coordinates)
+            remaining -= len(coordinates)
+    return result
 
 
 WORLDCOVER_CLASSES = {
@@ -352,8 +392,8 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             raise ValueError("Supply both a parcel soil layer and its identifier.")
         if parcel_soil_source is not None:
             add_parcel_soils(parcels, parcel_soil_source, parcel_soil_source_id, local)
-        if road_source is not None:
-            add_road_distances(parcels, road_source, local, extent)
+        expansion_site = find_starter_site(heights, spacing, water, polygon, occupied=starter_site) if starter_site else None
+        road_paths = add_road_distances(parcels, road_source, local, extent, polygon) if road_source is not None else []
 
         manifest = {
             "version": 1,
@@ -369,11 +409,12 @@ def export(source, source_id, latitude, longitude, area_km2, output, water_sourc
             "parcels": parcels,
             "overview": overview,
             "starterSite": starter_site,
+            "expansionSite": expansion_site,
         }
         if land_cover is not None:
             manifest["landCover"] = land_cover
         if road_source_id is not None:
-            manifest["roads"] = {"sourceId": road_source_id, "searchMeters": ROAD_SEARCH_METERS}
+            manifest["roads"] = {"sourceId": road_source_id, "searchMeters": ROAD_SEARCH_METERS, "paths": road_paths}
         if geography is not None:
             manifest["geography"] = geography
         if boundary is not None:
