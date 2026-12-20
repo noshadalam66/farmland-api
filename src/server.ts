@@ -111,6 +111,9 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
       await mysql.query('SELECT 1 FROM farm_registrations LIMIT 1');
       await mysql.query('SELECT 1 FROM player_avatars LIMIT 1');
       await mysql.query('SELECT 1 FROM world_town_routes LIMIT 1');
+      await mysql.query('SELECT 1 FROM farm_production_stock LIMIT 1');
+      await mysql.query('SELECT 1 FROM farm_queued_seed_stock LIMIT 1');
+      await mysql.query('SELECT 1 FROM farm_supply_purchase_details LIMIT 1');
       await mysql.query("SELECT farm_progression_event('harvest')");
     }
     if (emailVerification) await query('SELECT 1 FROM player_email_verification LIMIT 1');
