@@ -20,7 +20,7 @@ import { animalCapacity, animalFeedCost, incubatesEggs, housing, housingOccupanc
 import { bakeryExpression, bakeryState, planBakeryAction, type Bakery, type BakeryAction, type BakeryError } from './bakery.js';
 import { millExpression, millState, planMillAction, type Mill, type MillAction, type MillError } from './mill.js';
 
-import { activateTownHousing, cityBudgetPaidExpression, cityBudgetPeriod, constructBuilding, constructionPrice, serviceUpgradePrice, upgradeTownService, setTownStaff, staffLimit, type TownServiceAction, townBuildingsExpression, townState,
+import { activateTownHousing, cityBudgetPaidExpression, cityBudgetPeriod, constructBuilding, constructionPrice, planTownMoveIns, serviceUpgradePrice, upgradeTownService, setTownStaff, staffLimit, type TownServiceAction, townBuildingsExpression, townState,
   type BuildingKind, type TownBuilding, type TownError, type TownZone, type TownZoning } from './town.js';
 
 import { orderOutcomesExpression, openTownOrder, orderState, planTownOrder, utcOrderDate,
@@ -333,7 +333,12 @@ function plotState(plot: PlotRow | undefined, now: Date): PlotState {
 }
 
 function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breeding | null, mill: Mill | null, bakery: Bakery | null, buildings: TownBuilding[], orderOutcomes: TownOrderOutcome[], expansion?: PlotRow, grades: CropGrades = {}, processedAnimals: Animal[] = [], industry?: Industry, paid = false, biome?: string, townPositions?: ReadonlyMap<string, TownPoint>): FarmState {
-  const town = townState(buildings, now, paid, farm.town_zoning ?? {}, farm.town_networks ?? {}, townPositions);
+  const networkSettings = farm.town_networks ?? {};
+  const townStateAtRead = townState(buildings, now, paid, farm.town_zoning ?? {}, networkSettings, townPositions);
+  const town = townPositions && townStateAtRead.waitingHousingCapacity ? {
+    ...townStateAtRead,
+    coverageBlockers: planTownMoveIns(buildings, now, paid, networkSettings, townStateAtRead, townPositions).coverageBlockers,
+  } : townStateAtRead;
   const adaptation = regionalAdaptation(biome, farm.regional_adaptations ?? [], Boolean(expansion) && farm.starter_parcel_owned);
   const regionalWeather = regionalForecast(biome, now, adaptation?.owned);
   const coastal = coastalState(biome, now, farm);
@@ -1162,7 +1167,7 @@ export class FarmStore {
         budgetPeriod = budget.period;
         updatedPaid = true;
         updated = await this.adjustWallet(client, playerUid, coinDelta);
-        updatedBuildings = await activateTownHousing(client, playerUid, buildings, now, updatedPaid, farm.town_networks ?? {});
+        updatedBuildings = await activateTownHousing(client, playerUid, buildings, now, updatedPaid, farm.town_networks ?? {}, townPositions);
         break;
       }
       case 'assign_town_staff':
@@ -1177,7 +1182,7 @@ export class FarmStore {
         const assignedStaff = count + (assigning ? 1 : -1);
         await setTownStaff(client, playerUid, building.buildingId, assignedStaff);
         updatedBuildings = await activateTownHousing(client, playerUid,
-          buildings.map((entry) => entry === building ? { ...entry, assignedStaff } : entry), now, paid, farm.town_networks ?? {});
+          buildings.map((entry) => entry === building ? { ...entry, assignedStaff } : entry), now, paid, farm.town_networks ?? {}, townPositions);
         updated = await this.adjustWallet(client, playerUid, 0);
         break;
       }
@@ -1190,7 +1195,7 @@ export class FarmStore {
         if (farm.coins < price) return { ok: false, code: 'insufficient_coins', state };
         await upgradeTownService(client, playerUid, building.buildingId);
         updatedBuildings = await activateTownHousing(client, playerUid,
-          buildings.map((entry) => entry === building ? { ...entry, tier: 2 } : entry), now, paid, farm.town_networks ?? {});
+          buildings.map((entry) => entry === building ? { ...entry, tier: 2 } : entry), now, paid, farm.town_networks ?? {}, townPositions);
         coinDelta = -price;
         reason = 'town_construction';
         updated = await this.adjustWallet(client, playerUid, coinDelta);
@@ -1204,7 +1209,7 @@ export class FarmStore {
           [playerUid, settings],
         );
         updated = networkFarm;
-        updatedBuildings = await activateTownHousing(client, playerUid, buildings, now, paid, settings);
+        updatedBuildings = await activateTownHousing(client, playerUid, buildings, now, paid, settings, townPositions);
         break;
       }
       case 'zone_town_site': {
@@ -1239,7 +1244,7 @@ export class FarmStore {
         if (farm.coins < coins) return { ok: false, code: 'insufficient_coins', state };
         if (quote) stock?.useConstructionMaterials(quote.required);
         const building = await constructBuilding(client, playerUid, command.building, now, command.townSite, command.townRotation);
-        updatedBuildings = await activateTownHousing(client, playerUid, [...buildings, building], now, paid, farm.town_networks ?? {});
+        updatedBuildings = await activateTownHousing(client, playerUid, [...buildings, building], now, paid, farm.town_networks ?? {}, townPositions);
         coinDelta = -coins;
         if (coinDelta < 0) reason = 'town_construction';
         updated = await this.adjustWallet(client, playerUid, coinDelta);

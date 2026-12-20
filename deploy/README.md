@@ -648,7 +648,13 @@ from that resident.
 
 Saves without a mapped town use the existing district model. Unlocated
 legacy buildings can participate without a radius check. Utility allocation
-and housing activation continue to use the existing rules. The farm
+and legacy housing continue to use the existing rules. Mapped rowhouses and
+apartments also need health, education, and job coverage for their full
+cohort before the move-in timer starts. The calculation includes cohorts in
+already opened housing at full occupancy. Existing road, utility, safety,
+and operating-budget checks still apply. Active move-in timers are retained.
+The optional farm snapshot field `town.coverageBlockers` lists sites and
+insufficient services after the other activation checks pass. The farm
 snapshot's optional `town.geographicServices` exposes configured radii and
 supply per occupied mapped home. The world-parcels response uses the same
 allocation for its highlighted footprints. This change uses existing rows

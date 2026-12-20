@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { allocateTownServices } from '../dist/town-service-coverage.js';
-import { townState } from '../dist/town.js';
+import { planTownMoveIns, townState } from '../dist/town.js';
 
 const point = (east) => ({ east, north: 0 });
 const townBuilding = (kind, site) => ({ buildingId: site ?? kind, kind, site, builtAt: '2026-01-01T00:00:00Z' });
@@ -37,4 +37,32 @@ test('overlapping ranges reassign capacity without dropping west-district priori
   allocation = allocateTownServices(homes, [sole, { ...sole, point: point(-90) }]);
   assert.equal(allocation.districts.west.jobs, 1);
   assert.equal(allocation.districts.east.jobs, 1);
+});
+
+test('mapped move-ins require reachable capacity for the full cohort', () => {
+  const now = new Date('2026-01-01T01:00:00Z');
+  const near = { ...townBuilding('rowhouse', 'residential:2'), moveInAt: null };
+  const far = { ...townBuilding('rowhouse', 'residential:3'), moveInAt: null };
+  const buildings = [townBuilding('road'), townBuilding('cottage', 'residential:1'),
+    near, far, townBuilding('utility_hub'), townBuilding('waste_center'),
+    townBuilding('hospital', 'healthcare:1'), townBuilding('college', 'education:1'),
+    townBuilding('logistics_yard', 'industrial:1')];
+  const positions = new Map([
+    ['residential:1', point(-10)], ['residential:2', point(-20)], ['residential:3', point(-1400)],
+    ['healthcare:1', point(0)], ['education:1', point(0)], ['industrial:1', point(0)],
+  ]);
+  function plan(sites) {
+    const town = townState(buildings, now, false, {}, {}, sites);
+    return planTownMoveIns(buildings, now, false, {}, town, sites);
+  }
+  assert.deepEqual([...plan(positions).moving], [near.buildingId]);
+  assert.deepEqual(plan(positions).coverageBlockers, [
+    { site: far.site, services: ['education', 'health', 'jobs'] },
+  ]);
+  positions.set(far.site, point(-30));
+  assert.deepEqual([...plan(positions).moving], [near.buildingId]);
+  assert.deepEqual(plan(positions).coverageBlockers, [
+    { site: far.site, services: ['health', 'jobs'] },
+  ]);
+  assert.deepEqual([...plan(undefined).moving], [near.buildingId, far.buildingId]);
 });
