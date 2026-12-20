@@ -280,24 +280,59 @@ export async function constructBuilding(client: PoolClient | PoolConnection, pla
 }
 
 
-export async function activateTownHousing(client: PoolClient | PoolConnection, playerUid: string, buildings: TownBuilding[], now: Date, paid: boolean, networkSettings: TownNetworks = {}) {
-  const town = townState(buildings, now, paid, {}, networkSettings);
-  if (!town.waitingHousingCapacity || town.housingCapacity > town.utilityHousingCapacity) return buildings;
-
-  const eligible = [
-    ...(town.missingMoveInServices.length === 0 ? ['rowhouse'] : []),
-    ...(town.missingCityServices.length === 0 ? ['apartment'] : []),
-  ];
+export function planTownMoveIns(buildings: TownBuilding[], now: Date, paid: boolean,
+  networkSettings: TownNetworks, town: ReturnType<typeof townState>,
+  positions?: ReadonlyMap<string, TownPoint>) {
+  const moving = new Set<string>();
+  const coverageBlockers: { site: string; services: GeographicService[] }[] = [];
+  if (!town.waitingHousingCapacity || town.housingCapacity > town.utilityHousingCapacity) {
+    return { moving, coverageBlockers };
+  }
   const districts = new Map(town.sites.map((site) => [site.site, site.district]));
   const usingNetworkControls = Object.keys(networkSettings).length > 0;
-  const moving = new Set(buildings.filter((building) => {
-    if (!eligible.includes(building.kind) || building.moveInAt !== null ||
-        (building.kind === 'apartment' && building.site && !paid)) return false;
-    if (!usingNetworkControls) return true;
+  const candidates = buildings.filter((building) => {
+    if (building.moveInAt !== null) return false;
+    if (building.kind === 'rowhouse') {
+      if (town.missingMoveInServices.length) return false;
+    } else if (building.kind === 'apartment') {
+      if (town.missingCityServices.length || (building.site && !paid)) return false;
+    } else return false;
     const district = town.networks.districts.find((entry) =>
       entry.district === (building.site ? districts.get(building.site) ?? 'west' : 'west'));
-    return district?.road.connected && Object.values(district.utilities).every((utility) => utility.shortfall === 0);
-  }).map((building) => building.buildingId));
+    const mapped = building.site && positions?.has(building.site);
+    return (!usingNetworkControls && !mapped) ||
+      (district?.road.connected && Object.values(district.utilities).every((utility) => utility.shortfall === 0));
+  });
+  const openedSites = new Set<string>();
+  for (const building of candidates) {
+    if (building.site && positions?.has(building.site)) {
+      // Reserve service against the eventual cohort size, including homes
+      // already opened by this command and homes still filling up.
+      const projected = buildings.map((entry) => {
+        if (!catalog[entry.kind].housing ||
+            (entry.moveInAt === null && entry !== building && !moving.has(entry.buildingId))) return entry;
+        return { ...entry, moveInAt: new Date(0).toISOString() };
+      });
+      const homes = townState(projected, now, paid, {}, networkSettings, positions).geographicServices?.homes ?? [];
+      const services = geographicServiceKinds.filter((kind) => homes.some((home) =>
+        home.kind === kind && (home.site === building.site || openedSites.has(home.site)) &&
+        home.supplied < home.demand));
+      if (services.length) {
+        coverageBlockers.push({ site: building.site, services });
+        continue;
+      }
+    }
+    moving.add(building.buildingId);
+    if (building.site) openedSites.add(building.site);
+  }
+  return { moving, coverageBlockers };
+}
+
+export async function activateTownHousing(client: PoolClient | PoolConnection, playerUid: string,
+  buildings: TownBuilding[], now: Date, paid: boolean, networkSettings: TownNetworks = {},
+  positions?: ReadonlyMap<string, TownPoint>) {
+  const town = townState(buildings, now, paid, {}, networkSettings, positions);
+  const { moving } = planTownMoveIns(buildings, now, paid, networkSettings, town, positions);
   if (!moving.size) return buildings;
   if ('execute' in client) {
     const ids = [...moving];
