@@ -4,7 +4,9 @@ try {
   const pool = createMySqlPool(process.env);
   try {
     await pool.query('SELECT 1 FROM player_profiles LIMIT 1');
-    console.log('MySQL connection and player_profiles access verified.');
+    await pool.query('SELECT 1 FROM player_avatars LIMIT 1');
+    await pool.query('SELECT 1 FROM world_town_routes LIMIT 1');
+    console.log('MySQL connection, profiles, avatars, and town routes verified.');
   } finally {
     await pool.end();
   }

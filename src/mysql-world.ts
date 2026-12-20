@@ -1,5 +1,7 @@
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { loadParcelManifest } from './world-parcels.js';
+import { loadParcelManifest, loadWorldParcels } from './world-parcels.js';
+import { mappedTownSites, routeFitsTerrain, type TownRoute } from './town-geography.js';
+import type { townState } from './town.js';
 import type { WorldRequest, WorldRoutes, WorldSelection } from './world.js';
 
 type WorldRow = RowDataPacket & Omit<WorldRequest, 'boundary'> & { boundary: WorldRequest['boundary'] | string | null };
@@ -15,7 +17,8 @@ async function readWorld(client: Pool | PoolConnection, uid: string) {
 }
 
 export class MySqlWorldStore implements WorldRoutes {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool,
+    private readonly readTown?: (uid: string) => Promise<ReturnType<typeof townState>>) {}
 
   load(uid: string) {
     return readWorld(this.pool, uid);
@@ -36,7 +39,59 @@ export class MySqlWorldStore implements WorldRoutes {
        FROM world_requests AS world WHERE player_uid = ? AND status = 'ready'`, [uid]);
     if (!world) return null;
     const owned = typeof world.owned === 'string' ? JSON.parse(world.owned) : world.owned;
-    return loadParcelManifest(terrainRoot, world.worldId, world.artifactId, owned);
+    const land = await loadParcelManifest(terrainRoot, world.worldId, world.artifactId, owned);
+    if (!land) return null;
+    const [rows] = await this.pool.execute<(RowDataPacket & Omit<TownRoute, 'points'> & { points: TownRoute['points'] | string })[]>(
+      'SELECT kind, points, revision FROM world_town_routes WHERE world_id = ? ORDER BY kind', [world.worldId]);
+    const routes = rows.map(({ kind, points, revision }) => ({
+      kind, points: typeof points === 'string' ? JSON.parse(points) as TownRoute['points'] : points, revision,
+    }));
+    const town = await this.readTown?.(uid);
+    const states = new Map(town?.sites.map((site) => [site.site, site]));
+    const sites = mappedTownSites(land.parcels).map((site) => {
+      const current = states.get(site.site);
+      return { ...site, occupiedBy: current?.occupiedBy ?? null, rotation: current?.rotation ?? 0 };
+    });
+    // Render the service allocation the town simulation actually reports.
+    // Coverage denotes a district's served mapped home sites, not a measured radius.
+    const coverage = (town?.networks.districts ?? []).flatMap((district) =>
+      (['health', 'education', 'jobs'] as const).flatMap((kind) =>
+        district.services[kind].supplied === 0 || district.services[kind].shortfall > 0 ? [] : sites.filter(({ site, occupiedBy }) =>
+          states.get(site)?.district === district.district && occupiedBy !== null &&
+          (town?.catalog[occupiedBy].housing ?? 0) > 0).map(({ points }) => ({ kind, points }))));
+    return { ...land, townGeography: {
+      version: 1, sites, coverage,
+      networks: routes.filter(({ points }) => points.length > 0),
+      routeRevisions: Object.fromEntries(routes.map(({ kind, revision }) => [kind, revision])),
+    } };
+  }
+
+  saveTownRoute(uid: string, terrainRoot: string, route: Omit<TownRoute, 'revision'> & {
+    worldId: string; expectedRevision: number;
+  }) {
+    return this.transaction(async (client) => {
+      await client.execute('CALL lock_live_account(?)', [uid]);
+      const [[expansion]] = await client.execute<RowDataPacket[]>(
+        'SELECT player_uid FROM farm_expansion_plots WHERE player_uid = ? FOR UPDATE', [uid]);
+      if (!expansion) return { code: 'town_requires_expansion' } as const;
+      const land = await loadWorldParcels(client, terrainRoot, uid, true);
+      if (!land || land.worldId !== route.worldId) return { code: 'town_world_changed' } as const;
+      if (!routeFitsTerrain(route.points, land.parcels)) return { code: 'town_route_invalid' } as const;
+      const [[current]] = await client.execute<(RowDataPacket & { revision: number })[]>(
+        'SELECT revision FROM world_town_routes WHERE world_id = ? AND kind = ?',
+        [land.worldId, route.kind]);
+      const revision = current?.revision ?? 0;
+      if (revision !== route.expectedRevision) return { code: 'town_route_conflict', revision } as const;
+      const points = JSON.stringify(route.points);
+      if (current) {
+        await client.execute('UPDATE world_town_routes SET points = ?, revision = revision + 1 WHERE world_id = ? AND kind = ?',
+          [points, land.worldId, route.kind]);
+      } else {
+        await client.execute('INSERT INTO world_town_routes (world_id, kind, points) VALUES (?, ?, ?)',
+          [land.worldId, route.kind, points]);
+      }
+      return { worldId: land.worldId, kind: route.kind, points: route.points, revision: revision + 1 } as const;
+    });
   }
 
   private async transaction<T>(work: (client: PoolConnection) => Promise<T>): Promise<T> {

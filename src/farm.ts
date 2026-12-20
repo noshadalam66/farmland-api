@@ -1,3 +1,4 @@
+import { mappedTownSites } from './town-geography.js';
 import type { Pool as MySqlPool, PoolConnection } from 'mysql2/promise';
 import { mysqlFarmQuery, readMySqlFarmContext, readMySqlProgression } from './mysql-farm-state.js';
 import { appendMySqlWalletEntry, insertMySqlFarmReceipt, readMySqlEconomyMetrics, saveMySqlFarmResponse } from './mysql-farm-receipt.js';
@@ -8,7 +9,7 @@ import { type TownNetworkKey, type TownNetworks } from './town-networks.js';
 import { coastalState, regionalAdaptation, regionalForecast, shellfishGrowMilliseconds, type CoastalAction, type CoastalError } from './regional.js';
 import { selectTerrainSource, type TerrainSourceConfig } from './terrain-sources.js';
 import { progressionExpression, progressionState, progressionUnlock, seasonBounds, seasonalExpression, seasonReward, type SeasonalMetrics, type ProgressionTracks } from './progression.js';
-import { economyTotals, localCropPrices, type EconomyMetrics } from './economy.js';
+import { cropDemand, economyTotals, localCropPrices, type EconomyMetrics } from './economy.js';
 import { applyIndustryAction, consumeFactoryStock, industryExpression, readMySqlIndustry, industryState, type Industry, type IndustryAction, type IndustryError } from './industry.js';
 import { loadWorldParcels } from './world-parcels.js';
 import type { Pool, PoolClient } from 'pg';
@@ -111,6 +112,14 @@ type PlotRow = {
 export type FarmState = {
   progression?: ReturnType<typeof progressionState>;
   finance?: ReturnType<typeof economyTotals>;
+  productionDetails?: {
+    version: 1;
+    crops: Record<string, { waterUnits: number }>;
+    demand: Record<string, { units: number; sold: number; remaining: number }>;
+    hatchery: { incubatorSlots: number; occupiedSlots: number };
+    factories: Record<string, { utilities: Record<string, { supplied: number; demand: number }> }>;
+    valuation: { total: number; wallet: number; inventory: number; assets: number; basis: 'catalogue_replacement_cost' };
+  };
   industry?: ReturnType<typeof industryState>;
   revision: number;
   inventory: Record<'wheat' | 'corn' | 'rice' | Product, number> & Partial<Record<typeof extraCrops[number] | 'wool' | 'meat', number>>;
@@ -364,8 +373,45 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
   const industry = state.industry;
   const factoryValue = industry ? Object.entries(industry.stock).reduce((total, [code, amount]) =>
     total + amount * (industry.prices[code as keyof typeof industry.prices] ?? 0), 0) : 0;
-  state.finance = economyTotals(metrics, localValue + animalGoodsValue + factoryValue
-    + farm.flour * state.mill.flourPrice + farm.bread * state.bakery.breadPrice, state.townOrders.offers);
+  const inventory = localValue + animalGoodsValue + factoryValue +
+    farm.flour * state.mill.flourPrice + farm.bread * state.bakery.breadPrice;
+  state.finance = economyTotals(metrics, inventory, state.townOrders.offers);
+  const buildingsValue = state.town.buildings.reduce(
+    (total, building) => total + state.town.catalog[building.kind].price, 0);
+  const industryValue = industry ?
+    industry.owned.reduce((total, code) => total + industry.factories[code].price, 0) +
+    industry.services.reduce((total, code) => total + industry.serviceOffers[code].price, 0) : 0;
+  const assets = buildingsValue + industryValue +
+    state.livestock.animals.reduce((total, animal) => total + animalPrices[animal.species], 0) +
+    Number(state.starterParcel.owned) * state.starterParcel.price +
+    Number(state.expansion.owned) * state.expansion.price +
+    Number(state.mill.owned) * state.mill.price + Number(state.bakery.owned) * state.bakery.price +
+    Number(farm.tractor_owned) * tractorPrice + Number(farm.hatchery_owned) * hatcheryPrice +
+    Number(farm.meat_processor_owned) * meatProcessorPrice +
+    (Number(state.irrigation.starter) + Number(state.irrigation.expansion)) * irrigationPrice;
+  const mother = state.livestock.animals.find((animal) => animal.animalId === state.livestock.breeding?.motherId);
+  const hasUtilities = industry?.services.includes('utilities') ?? false;
+  state.productionDetails = {
+    version: 1,
+    // Water is counted in care actions, not as a physical volume.
+    crops: Object.fromEntries(crops.map((crop) => [crop, { waterUnits: 1 }])),
+    demand: Object.fromEntries(crops.map((crop) => {
+      const units = cropDemand(crop, state.town, state.regionalAdaptation?.crops);
+      const sold = metrics.sold[crop] ?? 0;
+      return [crop, { units, sold, remaining: Math.max(0, units - sold) }];
+    })),
+    hatchery: {
+      incubatorSlots: Number(farm.hatchery_owned),
+      occupiedSlots: Number(Boolean(farm.hatchery_owned && mother && incubatesEggs(mother.species))),
+    },
+    factories: Object.fromEntries((industry?.owned ?? []).map((code) => {
+      const demand = Number(industry?.factories[code].requires.some((requirement) => requirement === 'utilities'));
+      const service = { demand, supplied: hasUtilities ? demand : 0 };
+      return [code, { utilities: { water: service, power: service } }];
+    })),
+    valuation: { total: state.wallet.coins + inventory + assets, wallet: state.wallet.coins,
+      inventory, assets, basis: 'catalogue_replacement_cost' },
+  };
   return state;
 }
 
@@ -1115,6 +1161,14 @@ export class FarmStore {
       case 'build_town': {
         const price = constructionPrice(command.building, state.town, expansion !== undefined, command.townSite);
         if (typeof price === 'string') return { ok: false, code: price, state };
+        if (mysql && this.terrainRoot && command.townSite) {
+          const land = await loadWorldParcels(client, this.terrainRoot, playerUid, true);
+          const sites = land ? mappedTownSites(land.parcels) : [];
+          const mapped = sites.find(({ site }) => site === command.townSite);
+          if (sites.length && !mapped?.buildable) {
+            return { ok: false, code: 'town_site_invalid', state };
+          }
+        }
         if (farm.coins < price) return { ok: false, code: 'insufficient_coins', state };
         const building = await constructBuilding(client, playerUid, command.building, now, command.townSite, command.townRotation);
         updatedBuildings = await activateTownHousing(client, playerUid, [...buildings, building], now, paid, farm.town_networks ?? {});
