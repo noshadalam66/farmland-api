@@ -1,21 +1,21 @@
 import { createMySqlPool } from './mysql-pool.js';
+import { checkReadiness } from './readiness.js';
 
 try {
   const pool = createMySqlPool(process.env);
   try {
-    await pool.query('SELECT 1 FROM player_profiles LIMIT 1');
-    await pool.query('SELECT 1 FROM player_avatars LIMIT 1');
-    await pool.query('SELECT 1 FROM world_town_routes LIMIT 1');
-    await pool.query('SELECT 1 FROM farm_production_stock LIMIT 1');
-    await pool.query('SELECT 1 FROM farm_queued_seed_stock LIMIT 1');
-    await pool.query('SELECT 1 FROM farm_supply_purchase_details LIMIT 1');
-    await pool.query('SELECT generation_stage FROM world_requests LIMIT 1');
-    console.log('MySQL connection, profiles, avatars, town routes, and supply tables verified.');
+    await checkReadiness((sql) => pool.query(sql), {
+      mysql: true,
+      emailVerification: Boolean(process.env.EMAIL_VERIFICATION_KEY ||
+        process.env.EMAIL_VERIFICATION_RESEND_KEY || process.env.EMAIL_VERIFICATION_FROM),
+      rewardedAds: Boolean(process.env.ADMOB_ANDROID_REWARDED_UNIT || process.env.ADMOB_IOS_REWARDED_UNIT),
+      terrainRoot: process.env.TERRAIN_ROOT,
+    });
+    console.log('MySQL and configured terrain readiness checks passed.');
   } finally {
     await pool.end();
   }
 } catch (error) {
-  const code = (error as { code?: string }).code;
-  console.error('MySQL connection or schema check failed.', code ?? '');
+  console.error('Readiness check failed.', error instanceof Error ? error.message : '');
   process.exitCode = 1;
 }
