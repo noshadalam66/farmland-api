@@ -599,3 +599,27 @@ installing dependencies. The API readiness check requires the new tables.
   `GET /v1/profiles/:publicId/avatar` while its owner has leaderboard
   visibility enabled and has not been excluded. Eligible Farm City
   ranking entries include `avatarPublicId`.
+
+## Seed and construction supply inventory
+
+Import `mysql/production-inventory.sql` from the database repository before
+deploying this API revision. The startup readiness and `npm run check:mysql`
+checks include the supply tables.
+
+- `POST /v1/farm/commands` accepts `buy_supply` with the usual
+  `commandId` and `expectedRevision`, plus `supplyCode` and `quantity`
+  (1–99). The server validates the crop unlock, price, wallet, and per-item
+  limit of 9,999 units, including seeds already reserved for queues.
+- The farm snapshot exposes the shop catalogue, stock, queue reservations,
+  and per-building material requirements and coin quotes in
+  `productionDetails`. Prepaid seeds are used first when planting one or
+  both fields or queuing a crop. Replacing or clearing a queue returns its
+  held seed or refunds its original coin reservation.
+- Town construction uses stock and charges the displayed coin price for
+  the remaining inputs. Timber and stone cost two coins per unit and brick
+  costs three. Residential construction uses timber, infrastructure and
+  industrial construction use stone, recreation uses timber and stone,
+  and other zones use brick. Buying the materials in advance and then
+  building costs the same in total as buying the inputs during construction.
+- Existing clients can continue to plant and build at catalogue prices when
+  their supply stock is empty.

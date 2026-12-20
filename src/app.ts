@@ -1,3 +1,4 @@
+import { materialPrices, maximumPurchase } from './production-stock.js';
 import { registerAvatarRoutes, type PublicAvatarStore } from './public-avatar.js';
 import { registerFarmRegistrationRoutes, type FarmRegistrationStore } from './farm-registration.js';
 import { AdMobVerifier, type RewardedAds } from './rewarded-ads.js';
@@ -63,9 +64,11 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
+    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
+    supplyCode: { type: 'string', enum: [...crops, ...Object.keys(materialPrices)] },
+    quantity: { type: 'integer', minimum: 1, maximum: maximumPurchase },
     animalId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     partnerId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     orderKey: { type: 'string', enum: townOrderKeys },
@@ -82,6 +85,9 @@ const commandSchema = {
     plotId: { type: 'string', enum: ['starter', 'expansion'] },
   },
   allOf: [
+    { if: { properties: { action: { const: 'buy_supply' } } },
+      then: { required: ['supplyCode', 'quantity'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { anyOf: [{ required: ['supplyCode'] }, { required: ['quantity'] }] } } },
     { if: { properties: { action: { enum: industryActions } } },
       then: { required: ['industryCode'] }, else: { not: { required: ['industryCode'] } } },
     { if: { properties: { action: { const: 'plant_both' } } },

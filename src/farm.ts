@@ -1,3 +1,4 @@
+import { ProductionStock, isMaterial, materialPrices, maximumPurchase, maximumStock, type Material, type SupplyCode } from './production-stock.js';
 import { mappedTownSites } from './town-geography.js';
 import type { Pool as MySqlPool, PoolConnection } from 'mysql2/promise';
 import { mysqlFarmQuery, readMySqlFarmContext, readMySqlProgression } from './mysql-farm-state.js';
@@ -27,11 +28,11 @@ import { orderOutcomesExpression, openTownOrder, orderState, planTownOrder, utcO
 
 const extraCrops = ['vegetables', 'potato', 'barley', 'soybean', 'cotton', 'sugarcane', 'fruit'] as const;
 export const crops = ['wheat', 'corn', 'rice', ...extraCrops] as const;
-type Crop = typeof crops[number];
+export type Crop = typeof crops[number];
 type Product = 'milk' | 'eggs' | 'flour' | 'bread';
 type CropGrade = 'low' | 'standard' | 'high';
 type CropGrades = Partial<Record<Crop, CropGrade>>;
-type PlotId = 'starter' | 'expansion';
+export type PlotId = 'starter' | 'expansion';
 
 export type FarmCommand = {
   commandId: string;
@@ -47,6 +48,7 @@ export type FarmCommand = {
 } & (
   | { action: TownServiceAction; townBuildingId: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: IndustryAction; industryCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: 'buy_supply'; supplyCode: SupplyCode; quantity: number; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'plant'; species?: never; animalId?: never; crop?: Crop; plotId?: PlotId }
   | { action: 'plant_both'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'harvest_both'; species?: never; animalId?: never; crop?: never; plotId?: never }
@@ -118,6 +120,15 @@ export type FarmState = {
     demand: Record<string, { units: number; sold: number; remaining: number }>;
     hatchery: { incubatorSlots: number; occupiedSlots: number };
     factories: Record<string, { utilities: Record<string, { supplied: number; demand: number }> }>;
+    seeds?: Record<string, number>;
+    materials?: Record<string, number>;
+    reservedSeeds?: Partial<Record<PlotId, Crop>>;
+    supplyShop?: {
+      seeds: Record<string, { price: number; unlocksAt: number }>;
+      materials: typeof materialPrices;
+      maxPurchase: number; capacity: number;
+    };
+    construction?: Record<string, { required: Partial<Record<Material, number>>; coins: number }>;
     valuation: { total: number; wallet: number; inventory: number; assets: number; basis: 'catalogue_replacement_cost' };
   };
   industry?: ReturnType<typeof industryState>;
@@ -153,7 +164,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned'; state: FarmState };
+  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned'; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -363,7 +374,7 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
   };
 }
 
-function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, now: Date) {
+function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, now: Date, stock?: ProductionStock) {
   const quotes = localCropPrices(sellPrices, state.market.nextSalePrices ?? sellPrices, metrics, state.town, farm, now, state.regionalAdaptation?.crops);
   state.market.nextSalePrices = quotes;
   state.market.history = metrics.history;
@@ -373,7 +384,11 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
   const industry = state.industry;
   const factoryValue = industry ? Object.entries(industry.stock).reduce((total, [code, amount]) =>
     total + amount * (industry.prices[code as keyof typeof industry.prices] ?? 0), 0) : 0;
-  const inventory = localValue + animalGoodsValue + factoryValue +
+  const supplyValue = stock ?
+    crops.reduce((total, crop) => total + stock.count(crop) * cropSeedPrices[crop], 0) +
+    (Object.entries(materialPrices) as [Material, number][])
+      .reduce((total, [code, price]) => total + stock.count(code) * price, 0) : 0;
+  const inventory = localValue + animalGoodsValue + factoryValue + supplyValue +
     farm.flour * state.mill.flourPrice + farm.bread * state.bakery.breadPrice;
   state.finance = economyTotals(metrics, inventory, state.townOrders.offers);
   const buildingsValue = state.town.buildings.reduce(
@@ -393,6 +408,17 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
   const hasUtilities = industry?.services.includes('utilities') ?? false;
   state.productionDetails = {
     version: 1,
+    ...(stock ? {
+      ...stock.details(),
+      supplyShop: {
+        seeds: Object.fromEntries(crops.map((crop) => [crop, {
+          price: cropSeedPrices[crop], unlocksAt: farm.progression_gates ? progressionUnlock('plant', { crop }) : 0,
+        }])),
+        materials: materialPrices, maxPurchase: maximumPurchase, capacity: maximumStock,
+      },
+      construction: Object.fromEntries(Object.entries(state.town.catalog)
+        .map(([kind, entry]) => [kind, stock.constructionQuote(entry.zone, entry.price)])),
+    } : {}),
     // Water is counted in care actions, not as a physical volume.
     crops: Object.fromEntries(crops.map((crop) => [crop, { waterUnits: 1 }])),
     demand: Object.fromEntries(crops.map((crop) => {
@@ -450,9 +476,10 @@ export class FarmStore {
         const context = await readMySqlFarmContext(client, playerUid, now);
         const grades = await this.cropGrades(client, playerUid, farm);
         const economy = await this.economyMetrics(client, playerUid, now);
+        const stock = await ProductionStock.load(client, playerUid);
         const state = applyEconomy(snapshot(farm, now, context.animals, context.breeding, context.mill, context.bakery,
           context.buildings, context.orderOutcomes, expansion, grades, context.processed, context.industry,
-          context.paid, this.biome(context.latitude, context.longitude)), farm, economy, now);
+          context.paid, this.biome(context.latitude, context.longitude)), farm, economy, now, stock);
         state.progression = progressionState(context.progression, context.seasonal, now, farm.progression_gates, farm.prestige);
         await client.commit();
         return state;
@@ -603,8 +630,9 @@ export class FarmStore {
     const biome = this.biome(latitude, longitude);
     const grades = await this.cropGrades(client, playerUid, farm);
     const economy = await this.economyMetrics(client, playerUid, now);
+    const stock = mysql ? await ProductionStock.load(client, playerUid) : undefined;
     const state = applyEconomy(snapshot(farm, now, animals, breeding, mill, bakery, buildings, orderOutcomes,
-      expansion, grades, processed, industry, paid, biome), farm, economy, now);
+      expansion, grades, processed, industry, paid, biome), farm, economy, now, stock);
     const progressAtStart = progressionState(progression, seasonal, now, farm.progression_gates, farm.prestige);
     state.progression = progressAtStart;
     const { rows: [previous] } = await farmQuery<{
@@ -656,6 +684,14 @@ export class FarmStore {
           previous.town_zone !== (command.townZone ?? null) || previous.town_rotation !== (command.townRotation ?? 0) ||
           previous.town_network_key !== networkKey || previous.town_network_open !== networkOpen) {
         return { ok: false, code: 'command_id_reused', state };
+      }
+      if (command.action === 'buy_supply') {
+        const { rows: [purchase] } = await farmQuery<{ supply_code: string; quantity: number }>(
+          client, 'SELECT supply_code, quantity FROM farm_supply_purchase_details WHERE player_uid = $1 AND command_id = $2',
+          [playerUid, command.commandId]);
+        if (purchase?.supply_code !== command.supplyCode || purchase.quantity !== command.quantity) {
+          return { ok: false, code: 'command_id_reused', state };
+        }
       }
       return { ok: true, state: readSavedState(previous.response) };
     }
@@ -761,6 +797,26 @@ export class FarmStore {
     let claimedSeason: string | null = null;
     let updatedOrderOutcomes = orderOutcomes;
     switch (command.action) {
+      case 'buy_supply': {
+        if (!stock) return { ok: false, code: 'supply_unavailable', state };
+        const { supplyCode, quantity } = command;
+        const material = isMaterial(supplyCode);
+        if ((!material && !Object.hasOwn(cropSeedPrices, supplyCode)) ||
+            !Number.isInteger(quantity) || quantity < 1 || quantity > maximumPurchase) {
+          return { ok: false, code: 'invalid_supply', state };
+        }
+        if (!material && farm.progression_gates &&
+            progressAtStart.level < progressionUnlock('plant', { crop: supplyCode })) {
+          return { ok: false, code: 'progression_locked', state };
+        }
+        if (!stock.canBuy(supplyCode, quantity)) return { ok: false, code: 'supply_capacity', state };
+        coinDelta = -quantity * (material ? materialPrices[supplyCode] : cropSeedPrices[supplyCode]);
+        if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
+        stock.add(supplyCode, quantity);
+        if (coinDelta < 0) reason = material ? 'construction_material_purchase' : 'seed_purchase';
+        updated = await this.adjustWallet(client, playerUid, coinDelta);
+        break;
+      }
       case 'build_factory_service':
       case 'upgrade_factory':
       case 'service_factory':
@@ -1169,11 +1225,14 @@ export class FarmStore {
             return { ok: false, code: 'town_site_invalid', state };
           }
         }
-        if (farm.coins < price) return { ok: false, code: 'insufficient_coins', state };
+        const quote = stock?.constructionQuote(state.town.catalog[command.building].zone, price);
+        const coins = quote?.coins ?? price;
+        if (farm.coins < coins) return { ok: false, code: 'insufficient_coins', state };
+        if (quote) stock?.useConstructionMaterials(quote.required);
         const building = await constructBuilding(client, playerUid, command.building, now, command.townSite, command.townRotation);
         updatedBuildings = await activateTownHousing(client, playerUid, [...buildings, building], now, paid, farm.town_networks ?? {});
-        coinDelta = -price;
-        reason = 'town_construction';
+        coinDelta = -coins;
+        if (coinDelta < 0) reason = 'town_construction';
         updated = await this.adjustWallet(client, playerUid, coinDelta);
         break;
       }
@@ -1242,11 +1301,13 @@ export class FarmStore {
           return { ok: false, code: 'plot_occupied', state };
         }
         if (command.action === 'plant_both') {
-          coinDelta = -2 * cropSeedPrices[command.crop];
+          coinDelta = -(stock?.consume(command.crop, 2) ?? 2) * cropSeedPrices[command.crop];
           if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
           if (coinDelta < 0) reason = 'seed_purchase';
         }
         if (harvesting) {
+          stock?.releaseQueue('starter', false);
+          stock?.releaseQueue('expansion', false);
           await this.gradeHarvest(client, playerUid, farm, now);
           await this.gradeHarvest(client, playerUid, expansion, now);
         }
@@ -1311,11 +1372,18 @@ export class FarmStore {
         const plantCrop = command.action === 'plant' ? commandCrop
           : command.action === 'harvest' && plot ? nextCropAfterHarvest(plot) : null;
         const harvestedCrop = command.action === 'harvest' ? plot?.planted_crop ?? null : null;
-        if (command.action === 'plant' && plantCrop) coinDelta = -cropSeedPrices[plantCrop];
-        if (isQueueCommand && plot) {
-          const cost = command.action === 'queue_crop' ? cropSeedPrices[command.crop] : 0;
-          coinDelta = plot.reserved_seed_coins - cost;
+        if (command.action === 'plant' && plantCrop) {
+          coinDelta = -(stock?.consume(plantCrop, 1) ?? 1) * cropSeedPrices[plantCrop];
         }
+        let queueCoins = 0;
+        if (isQueueCommand && plot && plotId) {
+          stock?.releaseQueue(plotId, true);
+          if (command.action === 'queue_crop' && !stock?.queue(plotId, command.crop)) {
+            queueCoins = cropSeedPrices[command.crop];
+          }
+          coinDelta = plot.reserved_seed_coins - queueCoins;
+        }
+        if (command.action === 'harvest' && plotId) stock?.releaseQueue(plotId, false);
         if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
         if (coinDelta !== 0) reason = coinDelta < 0 ? 'seed_purchase' : 'seed_refund';
         const times: PlotRow = isCareCommand && plot ? {
@@ -1325,7 +1393,7 @@ export class FarmStore {
         } : isQueueCommand && plot ? {
           ...plot, queued_crop: command.action === 'queue_crop' ? command.crop : null,
           queued_seed_batch_id: command.action === 'queue_crop' ? seedBatchId : null,
-          reserved_seed_coins: command.action === 'queue_crop' ? cropSeedPrices[command.crop] : 0,
+          reserved_seed_coins: queueCoins,
         } : newPlot(plantCrop, now, plot!, command.action === 'harvest', seedBatchId, farm.tractor_owned, biome, state.regionalAdaptation?.owned === true);
         if (plotId === 'expansion') {
           await this.saveExpansionPlot(client, playerUid, times);
@@ -1336,10 +1404,11 @@ export class FarmStore {
         updated = await this.updatePlot(client, playerUid, harvestedCrop, amount, plotId === 'starter', times, true, coinDelta);
       }
     }
+    if (mysql && stock) await stock.save(client, playerUid);
     const resultGrades = await this.cropGrades(client, playerUid, updated);
     const response = applyEconomy(snapshot(updated, now, updatedAnimals, updatedBreeding, updatedMill, updatedBakery,
       updatedBuildings, updatedOrderOutcomes, updatedExpansion, resultGrades,
-      updatedProcessed, updatedIndustry, updatedPaid, biome), updated, economy, now);
+      updatedProcessed, updatedIndustry, updatedPaid, biome), updated, economy, now, stock);
     response.progression = progressionState(progression, { ...seasonal, claimed: seasonal.claimed || claimedSeason !== null,
       dailyClaimed: seasonal.dailyClaimed || (questPeriod !== null && command.action === 'claim_daily_quest'),
       weeklyClaimed: seasonal.weeklyClaimed || (questPeriod !== null && command.action === 'claim_weekly_quest') },
@@ -1355,6 +1424,11 @@ export class FarmStore {
        VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING farm_progression_event(action) AS track`,
       Object.values(commandReceipt),
     )).rows[0].track;
+    if (mysql && command.action === 'buy_supply') {
+      await client.execute(
+        'INSERT INTO farm_supply_purchase_details (player_uid, command_id, supply_code, quantity) VALUES (?, ?, ?, ?)',
+        [playerUid, command.commandId, command.supplyCode, command.quantity]);
+    }
     if (reason && !sponsored) {
       if (mysql) await appendMySqlWalletEntry(client, {
         uid: playerUid, id: command.commandId, reason, delta: coinDelta, balance: updated.coins, createdAt: now,
@@ -1366,7 +1440,7 @@ export class FarmStore {
       );
       // Rebuild the quote and totals from the recorded ledger entry before saving the replay.
       response.market.nextSalePrices = nextSalePrices(resultGrades);
-      applyEconomy(response, updated, await this.economyMetrics(client, playerUid, now), now);
+      applyEconomy(response, updated, await this.economyMetrics(client, playerUid, now), now, stock);
     }
     if (track !== null) {
       const progress = mysql ? await readMySqlProgression(client, playerUid, now) : (await farmQuery<{ tracks: ProgressionTracks; seasonal: SeasonalMetrics }>(client,
