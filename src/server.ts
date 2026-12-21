@@ -17,8 +17,7 @@ import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { checkReadiness } from './readiness.js';
 import { createApp } from './app.js';
 import { startFarmSimulation } from './farm-simulation.js';
 import { FarmStore } from './farm.js';
@@ -103,24 +102,10 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
     ? createTerrainLinks(Buffer.from(process.env.TERRAIN_SIGNING_KEY, 'base64url')) : undefined,
   terrainPreview,
   terrainRegions: sources ? terrainRegionOptions(sources) : [],
-  checkReady: async () => {
-    const query = (sql: string) => mysql ? mysql.query(sql) : postgres!.query(sql);
-    await query('SELECT 1 FROM farm_simulation_timers LIMIT 1');
-    if (mysql) {
-      await mysql.query('SELECT 1 FROM account_write_locks LIMIT 1');
-      await mysql.query('SELECT 1 FROM farm_registrations LIMIT 1');
-      await mysql.query('SELECT 1 FROM player_avatars LIMIT 1');
-      await mysql.query('SELECT 1 FROM world_town_routes LIMIT 1');
-      await mysql.query('SELECT 1 FROM farm_production_stock LIMIT 1');
-      await mysql.query('SELECT 1 FROM farm_queued_seed_stock LIMIT 1');
-      await mysql.query('SELECT 1 FROM farm_supply_purchase_details LIMIT 1');
-      await mysql.query('SELECT generation_stage FROM world_requests LIMIT 1');
-      await mysql.query("SELECT farm_progression_event('harvest')");
-    }
-    if (emailVerification) await query('SELECT 1 FROM player_email_verification LIMIT 1');
-    if (rewardedAds) await query('SELECT 1 FROM farm_reward_offers LIMIT 1');
-    if (TERRAIN_ROOT) await access(TERRAIN_ROOT, constants.R_OK | constants.X_OK);
-  },
+  checkReady: () => checkReadiness((sql) => mysql ? mysql.query(sql) : postgres!.query(sql), {
+    mysql: Boolean(mysql), emailVerification: Boolean(emailVerification),
+    rewardedAds: Boolean(rewardedAds), terrainRoot: TERRAIN_ROOT,
+  }),
   verifyToken: (token: string) => getAuth().verifyIdToken(token),
 } : undefined;
 if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
