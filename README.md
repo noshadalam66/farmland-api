@@ -185,6 +185,21 @@ with the same Firebase account as the farm endpoints.
   different inputs or submitting another world for the account returns HTTP 409.
 - `GET /v1/world` returns the caller's world or HTTP 404 if they have no world.
 
+### Built-in terrain (no elevation data)
+
+When neither `TERRAIN_REGION_CATALOG` nor `TERRAIN_SOURCE` is set, the API
+generates terrain itself, so previews and new worlds work on hosts such as
+cPanel that cannot run Python, GDAL or the terrain worker. Each place gets
+gentle hills, a river and lakes generated from its coordinates: the same place
+always gives the same land, and every world has a flat, dry starter site in the
+middle. The API builds queued worlds itself every few seconds and writes them to
+`TERRAIN_ROOT`, or to `terrain-data` in the API's folder when that is unset; the
+folder must be writable and kept between deploys. Previews report `sourceId`
+`farmland-generated-v1`. Set `TERRAIN_BUILTIN=off` to turn this off. Once an
+elevation dataset is configured, the Python worker below is used instead.
+
+### Elevation datasets
+
 One selection per account is supported in the pilot. Run one terrain job with `npm run terrain:once` after `npm run build`.
 Set `DATABASE_URL`, `TERRAIN_ROOT`, `TERRAIN_SOURCE` (the raster file path),
 and `TERRAIN_SOURCE_ID` (a versioned dataset reference). Set `TERRAIN_PYTHON`

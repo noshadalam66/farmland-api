@@ -1,5 +1,6 @@
 node_modules/
 dist/
+terrain-data/
 __pycache__/
 .env
 .env.*
