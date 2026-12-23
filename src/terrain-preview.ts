@@ -1,3 +1,4 @@
+import { builtinPreview } from './terrain-builtin.js';
 import { boundaryArguments, type BoundaryPoint } from './world-boundary.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -38,4 +39,10 @@ export function createTerrainPreview(config: TerrainSourceConfig) {
       players.delete(uid);
     }
   };
+}
+
+/** Previews from the built-in generator, which covers every place and needs no worker. */
+export function createBuiltinTerrainPreview() {
+  return async (_uid: string, area: PreviewArea) =>
+    ({ status: 200, preview: { ...builtinPreview(area), ...area } } as const);
 }

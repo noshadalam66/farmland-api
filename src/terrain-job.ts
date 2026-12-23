@@ -1,5 +1,6 @@
 import { boundaryArguments, type BoundaryPoint } from './world-boundary.js';
 import type { TerrainStorage } from './terrain-storage.js';
+import { writeBuiltinTerrain } from './terrain-builtin.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
@@ -23,7 +24,11 @@ export type TerrainLease = {
   sideMeters: number | null; boundary: BoundaryPoint[] | null;
 };
 
-export type TerrainJobConfig = TerrainSourceConfig & { root: string; terrainStorage?: Pick<TerrainStorage, 'publish'> };
+/** The built-in generator, for hosts without elevation data or the Python terrain worker. */
+export type BuiltinTerrainConfig = { builtin: true };
+
+export type TerrainJobConfig = (TerrainSourceConfig | BuiltinTerrainConfig) &
+  { root: string; terrainStorage?: Pick<TerrainStorage, 'publish'> };
 
 const run = promisify(execFile);
 
@@ -93,6 +98,7 @@ export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJo
 
   const parent = join(config.root, job.worldId);
   const output = join(parent, job.leaseId);
+  if ('builtin' in config) return completeJob(queue, config, job, output, await buildBuiltin(queue, job, parent, output));
   const source = selectTerrainSource(config, job.latitude, job.longitude);
   let failureCode: string | null = source ? null : 'terrain_outside_coverage';
   if (source) {
@@ -135,6 +141,28 @@ export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJo
     }
   }
 
+  return completeJob(queue, config, job, output, failureCode);
+}
+
+async function buildBuiltin(queue: TerrainQueue, job: TerrainLease, parent: string, output: string) {
+  const advance = async (stage: TerrainGenerationStage) => {
+    try {
+      await queue.advance?.(job, stage);
+    } catch {
+      console.warn(JSON.stringify({ event: 'terrain_progress_update_failed', worldId: job.worldId }));
+    }
+  };
+  try {
+    await mkdir(parent, { recursive: true });
+    await advance('generating_heightmap');
+    await writeBuiltinTerrain(job, output, advance);
+    return null;
+  } catch {
+    return 'terrain_export_failed';
+  }
+}
+
+async function completeJob(queue: TerrainQueue, config: TerrainJobConfig, job: TerrainLease, output: string, failureCode: string | null) {
   const status = failureCode ? 'failed' : 'ready';
   const completed = await queue.complete(job, { failureCode }, async () => {
       if (!failureCode && config.terrainStorage) {
@@ -147,4 +175,30 @@ export async function processTerrainQueue(queue: TerrainQueue, config: TerrainJo
   });
   if (failureCode || !completed) await rm(output, { recursive: true, force: true });
   return completed ? status : 'lease_lost';
+}
+
+/**
+ * Runs the built-in generator inside the API process, for hosts with no separate
+ * terrain worker: every few seconds it builds any queued worlds, one at a time.
+ * Several API processes may run it; each world is leased to one of them.
+ */
+export function startTerrainJobs(process: () => Promise<string>, onError: (error: unknown) => void, everyMs = 3000) {
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      for (let built = 0; built < 20; built++) {
+        if (await process() === 'idle') break;
+      }
+    } catch (error) {
+      onError(error);
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(tick, everyMs);
+  timer.unref();
+  void tick();
+  return () => clearInterval(timer);
 }
