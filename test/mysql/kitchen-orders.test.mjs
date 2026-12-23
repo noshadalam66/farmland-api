@@ -48,7 +48,7 @@ test('the kitchen turns farm goods into products and the order board pays for th
   assert.equal(state.orders.orders.length, state.orders.slots);
   assert.ok(state.orders.orders.every((order) => Object.keys(order.items).length > 0 && order.coins > 0));
   assert.deepEqual((await load()).orders, state.orders);
-  assert.deepEqual(state.layout.places.kitchen, { x: 230, y: 560 });
+  assert.deepEqual(state.layout.places.kitchen, { x: 520, y: 500 });
 
   // The kitchen opens at level 2; without level gates it can be bought now.
   assert.equal((await command('buy_kitchen', {}, 409)).code, 'progression_locked');
