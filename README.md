@@ -72,6 +72,12 @@ exposes each animal's `productReadyAt`. Once ready, submit `collect_animal`
 with its ID to add one unit to `inventory.eggs` or `inventory.milk`. Feeding
 cannot reset a timer or consume another unit while a product is pending.
 
+A farm without enough wheat can add `"buyFeed": true` to `feed_animal`. The
+feeding then costs `livestock.feedPrice` coins (3) per feed unit instead of
+wheat: 3 coins for a goat, chicken, sheep or duck, and 6 for a cow or buffalo.
+The coins are recorded in the wallet as `animal_feed_purchase`. Import
+`mysql/animal-feed.sql` from `farmland-db` before deploying this API.
+
 Submit `start_breeding` with `animalId` and `partnerId`. The pilot requires
 two adult, opposite-sex animals of the same species with no shared ancestry.
 One pending pair per account reserves one livestock slot. After the

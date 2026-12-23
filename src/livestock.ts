@@ -180,6 +180,14 @@ export function animalFeedCost(species: AnimalSpecies) {
   return species === 'cow' || species === 'buffalo' ? 2 : 1;
 }
 
+/** Coins for one unit of bought feed, close to what a unit of wheat sells for. */
+export const feedPrice = 3;
+
+/** Coins to buy one feeding for [species] instead of using harvested wheat. */
+export function boughtFeedPrice(species: AnimalSpecies) {
+  return animalFeedCost(species) * feedPrice;
+}
+
 export function incubatesEggs(species: AnimalSpecies) {
   return animalProduction[species].product === 'eggs';
 }
