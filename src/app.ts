@@ -1,3 +1,4 @@
+import { fenceItems, layoutActions, layoutItems, layoutLimits } from './farm-layout.js';
 import { materialPrices, maximumPurchase } from './production-stock.js';
 import { registerAvatarRoutes, type PublicAvatarStore } from './public-avatar.js';
 import { registerFarmRegistrationRoutes, type FarmRegistrationStore } from './farm-registration.js';
@@ -64,7 +65,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions] },
+    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions, ...layoutActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     supplyCode: { type: 'string', enum: [...crops, ...Object.keys(materialPrices)] },
@@ -84,8 +85,23 @@ const commandSchema = {
     species: { type: 'string', enum: animalSpecies },
     parcelCode: { type: 'string', pattern: '^[0-3]-[0-3]$' },
     plotId: { type: 'string', enum: ['starter', 'expansion'] },
+    fieldCols: { type: 'integer', minimum: layoutLimits.minSide, maximum: layoutLimits.maxSide },
+    fieldRows: { type: 'integer', minimum: layoutLimits.minSide, maximum: layoutLimits.maxSide },
+    farmItem: { type: 'string', enum: layoutItems },
+    placeX: { type: 'integer', minimum: layoutLimits.area.minX, maximum: layoutLimits.area.maxX },
+    placeY: { type: 'integer', minimum: layoutLimits.area.minY, maximum: layoutLimits.area.maxY },
   },
   allOf: [
+    { if: { properties: { action: { const: 'shape_field' } } },
+      then: { required: ['fieldCols', 'fieldRows'], not: { required: ['crop'] } },
+      else: { not: { anyOf: [{ required: ['fieldCols'] }, { required: ['fieldRows'] }] } } },
+    { if: { properties: { action: { const: 'place_farm_item' } } },
+      then: { required: ['farmItem', 'placeX', 'placeY'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { anyOf: [{ required: ['placeX'] }, { required: ['placeY'] }] } } },
+    { if: { properties: { action: { const: 'build_fence' } } },
+      then: { required: ['farmItem'], properties: { farmItem: { enum: fenceItems } }, not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } } },
+    { if: { not: { properties: { action: { enum: ['place_farm_item', 'build_fence'] } } } },
+      then: { not: { required: ['farmItem'] } } },
     { if: { properties: { action: { const: 'buy_supply' } } },
       then: { required: ['supplyCode', 'quantity'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { anyOf: [{ required: ['supplyCode'] }, { required: ['quantity'] }] } } },

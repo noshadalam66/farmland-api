@@ -12,6 +12,7 @@ export function farmReceipt(uid: string, command: FarmCommand, response: FarmSta
   building: string | null;
   network: string | null;
   open: boolean | null;
+  layout?: string | null;
 }) {
   return {
     player_uid: uid, command_id: command.commandId, action: command.action, expected_revision: command.expectedRevision,
@@ -22,6 +23,8 @@ export function farmReceipt(uid: string, command: FarmCommand, response: FarmSta
     progression_season: context.season, quest_period: context.quest, town_building_id: context.building,
     town_zone: command.townZone ?? null, town_rotation: command.townRotation ?? 0,
     town_network_key: context.network, town_network_open: context.open,
+    // Only layout commands carry this column, so other receipts match older databases.
+    ...(context.layout ? { layout_request: context.layout } : {}),
   };
 }
 

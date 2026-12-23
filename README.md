@@ -78,6 +78,27 @@ wheat: 3 coins for a goat, chicken, sheep or duck, and 6 for a cow or buffalo.
 The coins are recorded in the wallet as `animal_feed_purchase`. Import
 `mysql/animal-feed.sql` from `farmland-db` before deploying this API.
 
+### Farm layout
+
+`layout` in the farm state holds each field's shape (`cols` × `rows` blocks),
+where the fields, pasture, mill, bakery and factories stand (`places`, in
+thousandths of the farm scene), the wooden `fences`, and the `limits` below.
+
+- `shape_field` with `fieldCols`, `fieldRows` (4–20 each) and an optional
+  `plotId` reshapes an empty field. A field may hold 100 blocks at level 1,
+  150 at level 2, 200 at level 3, 300 at level 4 and 400 from level 5. Blocks
+  beyond the largest size the field has had cost 2 coins each
+  (`field_expansion`). Harvests scale with the field: a 200-block field yields
+  twice a 10 × 10 field.
+- `place_farm_item` with `farmItem` and `placeX`, `placeY` moves an item; free.
+- `build_fence` with `farmItem` (`starter`, `expansion` or `pasture`) builds a
+  wooden fence from level 2: 20 coins for a field, 15 for the pasture
+  (`fence_purchase`).
+- `limits.seaTradeLevel` (6) is when the ships waiting at the coast open sea
+  trade.
+
+Import `mysql/farm-layout.sql` from `farmland-db` before deploying this API.
+
 Submit `start_breeding` with `animalId` and `partnerId`. The pilot requires
 two adult, opposite-sex animals of the same species with no shared ancestry.
 One pending pair per account reserves one livestock slot. After the
