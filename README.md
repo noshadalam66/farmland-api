@@ -121,6 +121,22 @@ Run `TEST_DATABASE_URL=postgresql://… npm run test:integration` against a test
 database with migrations 000002 and 000005–000011 applied. The test runs actual PostgreSQL
 transactions and substitutes an in-process token verifier.
 
+
+### Farm kitchen and order board
+
+`buy_kitchen` builds the farm kitchen (30 coins, level 2 when progression gates
+are on). `cook` with `kitchenRecipe` queues a dish, up to three at a time, made
+one after another: `cake` (1 wheat, 1 milk, 1 egg), `thread` (1 wool), `cheese`
+(2 milk), `butter` (2 milk) and `yogurt` (1 milk). `collect_kitchen` moves every
+finished dish into `kitchen.stock`.
+
+`orders` is a rolling order board: 3 orders at level 1, one more every two
+levels, up to 6. Orders ask for crops, animal products and kitchen products the
+farm can make with its animals. `deliver_order` with `orderId` takes the goods
+and pays the order's coins (wallet reason `farm_order`); `discard_order` drops
+it. Either way a new order arrives in the slot after 15 or 60 seconds
+(`arrivesAt`). Collecting from the kitchen earns industry XP and delivering an
+order earns trade XP. Import `kitchen-orders.sql` from farmland-db first.
 ### Phase 1 service acceptance
 
 Run Firebase Authentication Emulator for a `demo-*` project and start this API

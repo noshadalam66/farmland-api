@@ -1,3 +1,5 @@
+import { applyKitchenCommand, kitchenRequest, kitchenState, orderLimits, orderPool, orderSlots, readKitchen, readOrders,
+  type FarmGood, type KitchenAction, type KitchenError, type KitchenProduct, type OrderAction } from './farm-kitchen.js';
 import { applyLayoutCommand, fieldBlocks, layoutRequest, layoutState, readLayout, scaleHarvest, type FarmLayout, type LayoutAction, type LayoutError, type LayoutItem } from './farm-layout.js';
 import { ProductionStock, isMaterial, materialPrices, maximumPurchase, maximumStock, type Material, type SupplyCode } from './production-stock.js';
 import { mappedTownSites, townSitePositions, type TownPoint } from './town-geography.js';
@@ -68,11 +70,14 @@ export type FarmCommand = {
   | { action: 'zone_town_site'; townSite: string; townZone: TownZone; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'build_town'; crop?: never; plotId?: never; species?: never; animalId?: never; building: BuildingKind }
   | { action: 'fulfil_town_order' | 'cancel_town_order'; crop?: never; plotId?: never; species?: never; animalId?: never; orderKey: TownOrderKey; orderDate: string }
+  | { action: KitchenAction | OrderAction; kitchenRecipe?: KitchenProduct; orderId?: number; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: LayoutAction; plotId?: PlotId; fieldCols?: number; fieldRows?: number; farmItem?: LayoutItem; placeX?: number; placeY?: number; crop?: never; species?: never; animalId?: never }
 );
 
 type FarmRow = PlotRow & Record<Crop, number> & {
   farm_layout?: unknown;
+  farm_kitchen?: unknown;
+  farm_orders?: unknown;
   town_zoning: TownZoning | null;
   town_networks: TownNetworks | null;
   regional_adaptations: string[] | null;
@@ -157,6 +162,8 @@ export type FarmState = {
   plot: PlotState;
   /** Field shapes, places of fields, pasture and buildings, fences, and the limits for changing them. */
   layout: ReturnType<typeof layoutState>;
+  kitchen?: ReturnType<typeof kitchenState>;
+  orders?: ReturnType<typeof readOrders> & { slots: number; deliveredWait: number; discardedWait: number; values: typeof orderLimits.values };
   starterParcel: { owned: boolean; price: number; voucherBalance: number };
   expansion: { owned: boolean; price: number; plot: PlotState };
   livestock: { animals: Animal[]; prices: Record<AnimalSpecies, number>; capacity: number; treatmentPrice?: number; feedPrice?: number; housing?: typeof housing; processor?: { owned: boolean; price: number; yields: typeof meatYield }; processedAnimals?: Animal[]; hatchery?: { owned: boolean; price: number; feed: number; feedLimit: number }; breeding: Breeding | null; productPrices: typeof animalProductPrices };
@@ -171,7 +178,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError; state: FarmState };
+  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError | KitchenError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -389,6 +396,17 @@ function snapshot(farm: FarmRow, now: Date, animals: Animal[], breeding: Breedin
   };
 }
 
+/** Adds the kitchen and the order board, which depend on the player's level and animals. */
+function attachKitchen(state: FarmState, farm: FarmRow, playerUid: string) {
+  const level = state.progression?.level ?? 1;
+  state.kitchen = kitchenState(readKitchen(farm.farm_kitchen));
+  state.orders = {
+    ...readOrders(farm.farm_orders, playerUid, level, orderPool(state.livestock.animals.map((animal) => animal.species))),
+    slots: orderSlots(level), deliveredWait: orderLimits.deliveredWait, discardedWait: orderLimits.discardedWait,
+    values: orderLimits.values,
+  };
+}
+
 function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, now: Date, stock?: ProductionStock) {
   const quotes = localCropPrices(sellPrices, state.market.nextSalePrices ?? sellPrices, metrics, state.town, farm, now, state.regionalAdaptation?.crops);
   state.market.nextSalePrices = quotes;
@@ -503,6 +521,7 @@ export class FarmStore {
           context.paid, this.biome(context.latitude, context.longitude),
           await this.townPositions(client, playerUid, context.buildings.some((building) => Boolean(building.site)))), farm, economy, now, stock);
         state.progression = progressionState(context.progression, context.seasonal, now, farm.progression_gates, farm.prestige);
+        attachKitchen(state, farm, playerUid);
         await client.commit();
         return state;
       } catch (error) {
@@ -514,7 +533,7 @@ export class FarmStore {
     }
     const { rows: [farm] } = await this.pool.query<FarmRow & { grades: CropGrades; economy: EconomyMetrics; progression: ProgressionTracks; seasonal: SeasonalMetrics; latitude: number | null; longitude: number | null; server_time: Date; expansion_owned: boolean; expansion_crop: Crop | null;
       expansion_queued_crop: Crop | null; expansion_seed_batch_id: string | null; expansion_queued_seed_batch_id: string | null; expansion_reserved_seed_coins: number; expansion_farmhand_used: boolean; expansion_soil_nutrients: number; expansion_pests_treated: boolean; expansion_last_crop: Crop | null; expansion_irrigated: boolean; expansion_rotated: boolean; expansion_watered: boolean; expansion_fertilized: boolean; expansion_planted_at: Date | null; expansion_ready_at: Date | null; animals: Animal[]; industry: Industry; processed: Animal[]; breeding: Breeding | null; mill: Mill | null; bakery: Bakery | null; buildings: TownBuilding[]; paid: boolean; orderOutcomes: TownOrderOutcome[] }>(
-      `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns}, farm.town_zoning, farm.town_networks, farm.regional_adaptations, farm.farm_layout, farm.coast_fished_at, farm.shellfish_farm_owned, farm.shellfish_ready_at,
+      `SELECT COALESCE(farm.revision, 0) AS revision, ${cropStockColumns}, farm.town_zoning, farm.town_networks, farm.regional_adaptations, farm.farm_layout, farm.farm_kitchen, farm.farm_orders, farm.coast_fished_at, farm.shellfish_farm_owned, farm.shellfish_ready_at,
               COALESCE(farm.progression_gates, true) AS progression_gates, COALESCE(farm.prestige, 0) AS prestige,
               COALESCE(farm.starter_parcel_owned, false) AS starter_parcel_owned,
               COALESCE(farm.milk, 0) AS milk, COALESCE(farm.eggs, 0) AS eggs,
@@ -550,6 +569,7 @@ export class FarmStore {
     const state = applyEconomy(snapshot(farm, farm.server_time, farm.animals, farm.breeding, farm.mill, farm.bakery,
       farm.buildings, farm.orderOutcomes, expansion, farm.grades, farm.processed, farm.industry, farm.paid, this.biome(farm.latitude, farm.longitude)), farm, farm.economy, farm.server_time);
     state.progression = progressionState(farm.progression, farm.seasonal, farm.server_time, farm.progression_gates, farm.prestige);
+    attachKitchen(state, farm, playerUid);
     return state;
   }
 
@@ -563,7 +583,7 @@ export class FarmStore {
       poultry_feed: 0, bakery_storage_upgraded: false, planted_crop: null, queued_crop: null, planted_at: null,
       ready_at: null, watered: false, fertilized: false, rotated: false, irrigated: false, last_crop: null,
       seed_batch_id: null, queued_seed_batch_id: null, reserved_seed_coins: 0, farmhand_used: false,
-      soil_nutrients: 75, pests_treated: false, farm_layout: null,
+      soil_nutrients: 75, pests_treated: false, farm_layout: null, farm_kitchen: null, farm_orders: null,
     };
   }
 
@@ -659,6 +679,7 @@ export class FarmStore {
       expansion, grades, processed, industry, paid, biome, townPositions), farm, economy, now, stock);
     const progressAtStart = progressionState(progression, seasonal, now, farm.progression_gates, farm.prestige);
     state.progression = progressAtStart;
+    attachKitchen(state, farm, playerUid);
     const { rows: [previous] } = await farmQuery<{
       action: FarmCommand['action'];
       expected_revision: number;
@@ -699,7 +720,10 @@ export class FarmStore {
     const partnerId = command.partnerId?.toLowerCase() ?? null;
     const parcelCode = command.action === 'buy_world_parcel' ? command.parcelCode : null;
     const isLayoutCommand = command.action === 'shape_field' || command.action === 'place_farm_item' || command.action === 'build_fence';
-    const layoutRequestText = isLayoutCommand ? layoutRequest(command) : null;
+    const isKitchenCommand = ['buy_kitchen', 'cook', 'collect_kitchen', 'deliver_order', 'discard_order'].includes(command.action);
+    // Layout, kitchen and order commands keep what they asked for with the receipt.
+    const layoutRequestText = isLayoutCommand ? layoutRequest(command as Parameters<typeof layoutRequest>[0])
+      : isKitchenCommand ? kitchenRequest(command as Parameters<typeof kitchenRequest>[0]) : null;
     if (previous) {
       const previousCrop = previous.crop ?? (previous.action === 'plant' ? 'wheat' : null);
       const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'].includes(previous.action) ? 'starter' : null);
@@ -1418,6 +1442,32 @@ export class FarmStore {
         updated = await this.saveLayout(client, playerUid, result.layout, coinDelta);
         break;
       }
+      case 'buy_kitchen':
+      case 'cook':
+      case 'collect_kitchen':
+      case 'deliver_order':
+      case 'discard_order': {
+        const result = applyKitchenCommand(command, {
+          kitchen: readKitchen(farm.farm_kitchen),
+          orders: readOrders(farm.farm_orders, playerUid, progressAtStart.level, orderPool(animals.map((animal) => animal.species))),
+          goods: { wheat: farm.wheat, corn: farm.corn, rice: farm.rice, milk: farm.milk, eggs: farm.eggs, wool: farm.wool },
+          coins: farm.coins, level: progressAtStart.level, gated: farm.progression_gates, seed: playerUid,
+          pool: orderPool(animals.map((animal) => animal.species)), now,
+        });
+        if (!result.ok) return { ok: false, code: result.code, state };
+        coinDelta = result.coins;
+        reason = result.reason;
+        const used = (good: FarmGood) => result.used[good] ?? 0;
+        const { rows: [kitchenUpdated] } = await farmQuery<FarmRow>(client,
+          `UPDATE starter_farms SET coins = coins + $2, wheat = wheat + $3, corn = corn + $4, rice = rice + $5,
+             milk = milk + $6, eggs = eggs + $7, wool = wool + $8, farm_kitchen = $9, farm_orders = $10, revision = revision + 1
+           WHERE player_uid = $1 RETURNING *`,
+          [playerUid, coinDelta, used('wheat'), used('corn'), used('rice'), used('milk'), used('eggs'), used('wool'),
+            JSON.stringify(result.kitchen), JSON.stringify(result.orders)],
+        );
+        updated = kitchenUpdated;
+        break;
+      }
       default: {
         const plantCrop = command.action === 'plant' ? commandCrop
           : command.action === 'harvest' && plot ? nextCropAfterHarvest(plot) : null;
@@ -1499,6 +1549,7 @@ export class FarmStore {
          FROM (VALUES ($1::text)) AS player(uid)`, [playerUid, season.start, season.end, now])).rows[0];
       response.progression = progressionState(progress.tracks, progress.seasonal, now, updated.progression_gates, updated.prestige);
     }
+    attachKitchen(response, updated, playerUid);
     if (reason || track !== null) {
       if (mysql) await saveMySqlFarmResponse(client, playerUid, command.commandId, response);
       else await farmQuery(client, 'UPDATE starter_farm_commands SET response = $3 WHERE player_uid = $1 AND command_id = $2',

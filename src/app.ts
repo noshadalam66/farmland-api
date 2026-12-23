@@ -1,3 +1,4 @@
+import { kitchenActions, kitchenProducts, orderActions } from './farm-kitchen.js';
 import { fenceItems, layoutActions, layoutItems, layoutLimits } from './farm-layout.js';
 import { materialPrices, maximumPurchase } from './production-stock.js';
 import { registerAvatarRoutes, type PublicAvatarStore } from './public-avatar.js';
@@ -65,7 +66,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions, ...layoutActions] },
+    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions, ...layoutActions, ...kitchenActions, ...orderActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     supplyCode: { type: 'string', enum: [...crops, ...Object.keys(materialPrices)] },
@@ -90,8 +91,16 @@ const commandSchema = {
     farmItem: { type: 'string', enum: layoutItems },
     placeX: { type: 'integer', minimum: layoutLimits.area.minX, maximum: layoutLimits.area.maxX },
     placeY: { type: 'integer', minimum: layoutLimits.area.minY, maximum: layoutLimits.area.maxY },
+    kitchenRecipe: { type: 'string', enum: kitchenProducts },
+    orderId: { type: 'integer', minimum: 1, maximum: 1_000_000_000 },
   },
   allOf: [
+    { if: { properties: { action: { const: 'cook' } } },
+      then: { required: ['kitchenRecipe'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { required: ['kitchenRecipe'] } } },
+    { if: { properties: { action: { enum: orderActions } } },
+      then: { required: ['orderId'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
+      else: { not: { required: ['orderId'] } } },
     { if: { properties: { action: { const: 'shape_field' } } },
       then: { required: ['fieldCols', 'fieldRows'], not: { required: ['crop'] } },
       else: { not: { anyOf: [{ required: ['fieldCols'] }, { required: ['fieldRows'] }] } } },

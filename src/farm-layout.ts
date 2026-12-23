@@ -1,7 +1,7 @@
 import type { PlotId } from './farm.js';
 
 /** Things a player can move around the farm scene. */
-export const layoutItems = ['starter', 'expansion', 'pasture', 'mill', 'bakery', 'factories'] as const;
+export const layoutItems = ['starter', 'expansion', 'pasture', 'mill', 'bakery', 'factories', 'kitchen'] as const;
 export type LayoutItem = typeof layoutItems[number];
 
 /** Things that can be surrounded by a wooden fence. */
@@ -36,7 +36,7 @@ export type FarmLayout = {
 const defaultField = (): FieldShape => ({ cols: 10, rows: 10, paidBlocks: 100 });
 export const defaultPlaces: Record<LayoutItem, Place> = {
   starter: { x: 500, y: 660 }, expansion: { x: 740, y: 830 }, pasture: { x: 250, y: 800 },
-  mill: { x: 660, y: 470 }, bakery: { x: 380, y: 480 }, factories: { x: 800, y: 560 },
+  mill: { x: 660, y: 470 }, bakery: { x: 380, y: 480 }, factories: { x: 800, y: 560 }, kitchen: { x: 230, y: 560 },
 };
 
 const whole = (value: unknown, min: number, max: number) =>
