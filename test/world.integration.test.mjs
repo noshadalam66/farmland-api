@@ -343,6 +343,7 @@ test('a selected world serves real terrain to a second session of the same accou
   const regions = (await get('/v1/world/regions')).json().regions;
   assert.deepEqual(regions.find((entry) => entry.id === expectedRegion.id), {
     id: expectedRegion.id, label: expectedRegion.geography.label, center: expectedRegion.center,
+    biome: expectedRegion.geography.biome,
   });
   assert.equal((await preview(supported, null)).statusCode, 401);
   assert.equal((await preview({ ...supported, areaKm2: 2 })).statusCode, 400);

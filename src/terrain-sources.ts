@@ -33,12 +33,14 @@ export type TerrainRegion = TerrainSource & { id: string; bounds: Bounds; center
 export type TerrainSourceConfig = { python: string; exporter: string } &
   (TerrainSource | { regions: TerrainRegion[] });
 
-export type RegionOption = { id: string; label: string; center: RegionCenter };
+export type RegionOption = { id: string; label: string; center: RegionCenter; biome?: string };
 export function terrainRegionOptions(config: TerrainSourceConfig): RegionOption[] {
   if (!('regions' in config)) return [];
   return config.regions
     .filter((region) => selectTerrainSource(config, region.center.latitude, region.center.longitude) === region)
-    .map(({ id, center, geography }) => ({ id, center, label: geography?.label ?? id }));
+    .map(({ id, center, geography }) => ({ id, center, label: geography?.label ?? id,
+      // The app opens new players on a coastal region, near the sea and its ships.
+      ...(geography?.biome ? { biome: geography.biome } : {}) }));
 }
 
 export function selectTerrainSource(config: TerrainSourceConfig, latitude: number, longitude: number) {
