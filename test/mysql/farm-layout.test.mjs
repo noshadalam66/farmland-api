@@ -31,7 +31,7 @@ test('players reshape and enlarge fields, move farm items and build fences by le
 
   let state = await load();
   assert.deepEqual(state.layout.fields.starter, { cols: 10, rows: 10, blocks: 100, paidBlocks: 100 });
-  assert.deepEqual(state.layout.places.starter, { x: 420, y: 650 });
+  assert.deepEqual(state.layout.places.starter, { x: 500, y: 660 });
   assert.deepEqual(state.layout.fences, []);
   assert.equal(state.layout.limits.seaTradeLevel, 6);
 

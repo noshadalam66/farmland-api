@@ -35,8 +35,8 @@ export type FarmLayout = {
 
 const defaultField = (): FieldShape => ({ cols: 10, rows: 10, paidBlocks: 100 });
 export const defaultPlaces: Record<LayoutItem, Place> = {
-  starter: { x: 420, y: 650 }, expansion: { x: 720, y: 780 }, pasture: { x: 170, y: 760 },
-  mill: { x: 640, y: 470 }, bakery: { x: 330, y: 480 }, factories: { x: 860, y: 560 },
+  starter: { x: 500, y: 660 }, expansion: { x: 740, y: 830 }, pasture: { x: 250, y: 800 },
+  mill: { x: 660, y: 470 }, bakery: { x: 380, y: 480 }, factories: { x: 800, y: 560 },
 };
 
 const whole = (value: unknown, min: number, max: number) =>
