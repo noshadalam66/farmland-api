@@ -1,3 +1,4 @@
+import { dailyRewardState, type DailyReward } from './daily-reward.js';
 import { applyKitchenCommand, kitchenRequest, kitchenState, orderLimits, orderPool, orderSlots, readKitchen, readOrders,
   type FarmGood, type KitchenAction, type KitchenError, type KitchenProduct, type OrderAction } from './farm-kitchen.js';
 import { applyLayoutCommand, fieldBlocks, layoutRequest, layoutState, readLayout, scaleHarvest, type FarmLayout, type LayoutAction, type LayoutError, type LayoutItem } from './farm-layout.js';
@@ -61,7 +62,7 @@ export type FarmCommand = {
   | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand' | 'treat_pests'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
-  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_weekly_quest' | 'claim_prestige' | 'buy_regional_adaptation' | CoastalAction; crop?: never; plotId?: never; species?: never; animalId?: never }
+  | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_daily_reward' | 'claim_weekly_quest' | 'claim_prestige' | 'buy_regional_adaptation' | CoastalAction; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_animal'; crop?: never; plotId?: never; species: AnimalSpecies; animalId?: never }
   | { action: 'feed_animal' | 'water_animal' | 'treat_animal' | 'collect_animal' | 'process_animal'; crop?: never; plotId?: never; species?: never; animalId: string }
   | { action: 'start_breeding'; crop?: never; plotId?: never; species?: never; animalId: string; partnerId: string }
@@ -122,6 +123,7 @@ type PlotRow = {
 };
 
 export type FarmState = {
+  dailyReward?: DailyReward;
   progression?: ReturnType<typeof progressionState>;
   finance?: ReturnType<typeof economyTotals>;
   productionDetails?: {
@@ -178,7 +180,7 @@ type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: tru
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError | KitchenError; state: FarmState };
+  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'daily_reward_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError | KitchenError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -476,6 +478,16 @@ function applyEconomy(state: FarmState, farm: FarmRow, metrics: EconomyMetrics, 
 
 type FarmConnection = PoolClient | PoolConnection;
 
+/** The UTC days the player claimed the daily reward on, newest first; enough for any streak worth showing. */
+async function dailyRewardClaims(client: FarmConnection, playerUid: string): Promise<string[]> {
+  const mysql = 'execute' in client;
+  const { rows } = await farmQuery<{ day: string }>(client,
+    `SELECT ${mysql ? "DATE_FORMAT(quest_period, '%Y-%m-%d')" : "to_char(quest_period, 'YYYY-MM-DD')"} AS day
+     FROM starter_farm_commands WHERE player_uid = $1 AND action = 'claim_daily_reward'
+     ORDER BY quest_period DESC LIMIT 400`, [playerUid]);
+  return rows.map((row) => row.day);
+}
+
 async function farmQuery<Row extends object = Record<string, unknown>>(
   client: FarmConnection, sql: string, values: unknown[] = [],
 ) {
@@ -522,6 +534,7 @@ export class FarmStore {
           await this.townPositions(client, playerUid, context.buildings.some((building) => Boolean(building.site)))), farm, economy, now, stock);
         state.progression = progressionState(context.progression, context.seasonal, now, farm.progression_gates, farm.prestige);
         attachKitchen(state, farm, playerUid);
+        state.dailyReward = dailyRewardState(await dailyRewardClaims(client, playerUid), now);
         await client.commit();
         return state;
       } catch (error) {
@@ -570,6 +583,12 @@ export class FarmStore {
       farm.buildings, farm.orderOutcomes, expansion, farm.grades, farm.processed, farm.industry, farm.paid, this.biome(farm.latitude, farm.longitude)), farm, farm.economy, farm.server_time);
     state.progression = progressionState(farm.progression, farm.seasonal, farm.server_time, farm.progression_gates, farm.prestige);
     attachKitchen(state, farm, playerUid);
+    const client = await this.pool.connect();
+    try {
+      state.dailyReward = dailyRewardState(await dailyRewardClaims(client, playerUid), farm.server_time);
+    } finally {
+      client.release();
+    }
     return state;
   }
 
@@ -680,6 +699,8 @@ export class FarmStore {
     const progressAtStart = progressionState(progression, seasonal, now, farm.progression_gates, farm.prestige);
     state.progression = progressAtStart;
     attachKitchen(state, farm, playerUid);
+    const rewardClaims = await dailyRewardClaims(client, playerUid);
+    state.dailyReward = dailyRewardState(rewardClaims, now);
     const { rows: [previous] } = await farmQuery<{
       action: FarmCommand['action'];
       expected_revision: number;
@@ -1185,6 +1206,15 @@ export class FarmStore {
         updated = await this.adjustWallet(client, playerUid, coinDelta);
         break;
       }
+      case 'claim_daily_reward': {
+        const reward = state.dailyReward!;
+        if (reward.claimedToday) return { ok: false, code: 'daily_reward_claimed', state };
+        questPeriod = reward.today;
+        coinDelta = reward.coins;
+        reason = 'login_reward';
+        updated = await this.adjustWallet(client, playerUid, coinDelta);
+        break;
+      }
       case 'claim_season': {
         if (progressAtStart.season.claimed) return { ok: false, code: 'season_already_claimed', state };
         if (!progressAtStart.season.canClaim) return { ok: false, code: 'season_not_ready', state };
@@ -1550,6 +1580,8 @@ export class FarmStore {
       response.progression = progressionState(progress.tracks, progress.seasonal, now, updated.progression_gates, updated.prestige);
     }
     attachKitchen(response, updated, playerUid);
+    response.dailyReward = dailyRewardState(
+      command.action === 'claim_daily_reward' && questPeriod ? [questPeriod, ...rewardClaims] : rewardClaims, now);
     if (reason || track !== null) {
       if (mysql) await saveMySqlFarmResponse(client, playerUid, command.commandId, response);
       else await farmQuery(client, 'UPDATE starter_farm_commands SET response = $3 WHERE player_uid = $1 AND command_id = $2',
