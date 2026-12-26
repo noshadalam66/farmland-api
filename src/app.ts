@@ -67,7 +67,7 @@ const commandSchema = {
   properties: {
     commandId: { type: 'string', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' },
     expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
-    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_daily_reward', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions, ...layoutActions, ...kitchenActions, ...orderActions] },
+    action: { type: 'string', enum: ['buy_supply', 'plant', 'harvest', 'clear_withered', 'plant_both', 'harvest_both', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests', 'sell', 'buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'buy_world_parcel', 'buy_animal', 'build_hatchery', 'queue_poultry_feed', 'build_meat_processor', 'feed_animal', 'water_animal', 'treat_animal', 'collect_animal', 'process_animal', 'start_breeding', 'collect_offspring', 'build_town', 'zone_town_site', 'set_town_network', 'buy_regional_adaptation', ...coastalActions, ...townServiceActions, 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_daily_reward', 'claim_weekly_quest', 'claim_prestige', 'fulfil_town_order', 'cancel_town_order', ...animalSaleActions, ...millActions, ...bakeryActions, ...industryActions, ...layoutActions, ...kitchenActions, ...orderActions] },
     industryCode: { type: 'string', enum: industryCodes },
     crop: { type: 'string', enum: crops },
     supplyCode: { type: 'string', enum: [...crops, ...Object.keys(materialPrices)] },
@@ -153,7 +153,7 @@ const commandSchema = {
     { if: { properties: { action: { const: 'buy_animal' } } },
       then: { required: ['species'], not: { anyOf: [{ required: ['crop'] }, { required: ['plotId'] }] } },
       else: { not: { required: ['species'] } } },
-    { if: { properties: { action: { enum: ['harvest', 'water', 'fertilize', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'] } } }, then: { not: { required: ['crop'] } } },
+    { if: { properties: { action: { enum: ['harvest', 'clear_withered', 'water', 'fertilize', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'] } } }, then: { not: { required: ['crop'] } } },
     { if: { properties: { action: { const: 'queue_crop' } } }, then: { required: ['crop'] } },
     { if: { properties: { action: { const: 'sell' } } }, then: { required: ['crop'], not: { required: ['plotId'] } } },
     { if: { properties: { action: { enum: ['buy_parcel', 'buy_starter_parcel', 'buy_tractor', 'pay_city_services', 'claim_season', 'claim_daily_quest', 'claim_daily_reward', 'claim_weekly_quest', 'claim_prestige', 'buy_regional_adaptation', ...coastalActions] } } },
