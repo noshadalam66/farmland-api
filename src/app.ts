@@ -1,3 +1,4 @@
+import { registerLegalPages, type LegalConfig } from './legal-pages.js';
 import { kitchenActions, kitchenProducts, orderActions } from './farm-kitchen.js';
 import { fenceItems, layoutActions, layoutItems, layoutLimits } from './farm-layout.js';
 import { materialPrices, maximumPurchase } from './production-stock.js';
@@ -160,7 +161,7 @@ const commandSchema = {
   ],
 } as const;
 
-export function createApp(services?: FarmServices, webOrigin?: string, basePath = '') {
+export function createApp(services?: FarmServices, webOrigin?: string, basePath = '', legal?: LegalConfig) {
   if (basePath && !/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/.test(basePath)) {
     throw new Error('API_BASE_PATH must be an absolute path without a trailing slash.');
   }
@@ -201,6 +202,7 @@ export function createApp(services?: FarmServices, webOrigin?: string, basePath 
       return reply.code(503).send({ status: 'unavailable' });
     }
   });
+  if (legal) registerLegalPages(app, legal);
   if (!services) return app;
   services.registerPublicAuth?.(app);
   const rewards = services.rewardedAds;

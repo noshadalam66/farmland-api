@@ -16,6 +16,19 @@ The first gameplay milestone adds Firebase identity verification, server-authori
 
 Open pull requests against `main` after the initial bootstrap.
 
+## Privacy, terms and support pages
+
+The server serves the pages app stores ask for, without sign-in, at
+`/legal/privacy`, `/legal/terms`, `/legal/support` and
+`/legal/delete-account` (under `API_BASE_PATH` when it is set). Set
+`LEGAL_OPERATOR_NAME` to the person or company that runs the game and
+`LEGAL_CONTACT_EMAIL` to the address players write to for support, privacy
+questions and deletion requests. `LEGAL_UPDATED` (YYYY-MM-DD) is the date the
+pages show as last updated. Without `LEGAL_CONTACT_EMAIL` the server logs a
+warning and the pages point players to the store listing instead. Review the
+text with whoever is responsible for the game's legal compliance before
+publishing.
+
 ## Starter farm
 
 Apply farm migrations 000002 and 000005–000011 from `farmland-db`. Set

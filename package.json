@@ -12,6 +12,7 @@
     "start": "node dist/server.js",
     "test:integration": "npm run build && node --test test/*.integration.test.mjs",
     "test:terrain": "npm run build && node --test test/terrain-builtin.test.mjs",
+    "test:legal": "npm run build && node --test test/legal-pages.test.mjs",
     "test:mysql": "npm run build && node --test test/mysql/*.test.mjs",
     "check:mysql": "node dist/check-mysql.js",
     "terrain:once": "node dist/run-terrain-job.js",

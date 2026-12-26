@@ -16,6 +16,7 @@ import { createTerrainStorage, readTerrainCdn } from './terrain-storage.js';
 import { createTerrainLinks } from './terrain-links.js';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { readLegalConfig } from './legal-pages.js';
 import pg from 'pg';
 import { checkReadiness } from './readiness.js';
 import { createApp } from './app.js';
@@ -119,7 +120,9 @@ const services = pool && farms && FIREBASE_PROJECT_ID ? {
 } : undefined;
 if (services) initializeApp({ projectId: FIREBASE_PROJECT_ID });
 
-const app = createApp(services, WEB_ORIGIN, process.env.API_BASE_PATH);
+const legal = readLegalConfig(process.env);
+const app = createApp(services, WEB_ORIGIN, process.env.API_BASE_PATH, legal);
+if (!legal.contactEmail) app.log.warn('LEGAL_CONTACT_EMAIL is not set: the privacy, support and account deletion pages have no contact address.');
 const onSimulationError = (error: unknown) => app.log.error({ err: error }, 'Farm simulation batch failed');
 const onSimulationBacklog = (oldestSeconds: number) =>
   app.log.warn({ event: 'farm_timer_backlog', oldestSeconds }, 'Farm simulation timer backlog');
