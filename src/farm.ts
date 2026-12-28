@@ -59,7 +59,7 @@ export type FarmCommand = {
   | { action: 'plant_both'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'harvest_both'; species?: never; animalId?: never; crop?: never; plotId?: never }
   | { action: 'queue_crop'; species?: never; animalId?: never; crop: Crop; plotId?: PlotId }
-  | { action: 'harvest' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand' | 'treat_pests'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
+  | { action: 'harvest' | 'clear_withered' | 'water' | 'fertilize' | 'clear_crop_queue' | 'install_irrigation' | 'hire_farmhand' | 'treat_pests'; species?: never; animalId?: never; crop?: never; plotId?: PlotId }
   | { action: 'sell'; species?: never; animalId?: never; crop: Crop; plotId?: never }
   | { action: 'buy_world_parcel'; parcelCode: string; crop?: never; plotId?: never; species?: never; animalId?: never }
   | { action: 'buy_parcel' | 'buy_starter_parcel' | 'buy_tractor' | 'pay_city_services' | 'claim_season' | 'claim_daily_quest' | 'claim_daily_reward' | 'claim_weekly_quest' | 'claim_prestige' | 'buy_regional_adaptation' | CoastalAction; crop?: never; plotId?: never; species?: never; animalId?: never }
@@ -176,11 +176,11 @@ export type FarmState = {
   serverTime: string;
 };
 
-type PlotState = { crop: Crop; plantedAt: string; readyAt: string; watered?: true; fertilized?: true; expectedYield?: number; queuedCrop?: Crop; rotated?: true; seedBatchId?: string; reservedSeedCoins?: number; farmhandUsed?: true; condition?: ReturnType<typeof fieldCondition> } | null;
+type PlotState = { crop: Crop; plantedAt: string; readyAt: string; witherAt: string; withered?: true; watered?: true; fertilized?: true; expectedYield?: number; queuedCrop?: Crop; rotated?: true; seedBatchId?: string; reservedSeedCoins?: number; farmhandUsed?: true; condition?: ReturnType<typeof fieldCondition> } | null;
 
 type CommandResult =
   | { ok: true; state: FarmState }
-  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'daily_reward_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError | KitchenError; state: FarmState };
+  | { ok: false; code: 'supply_unavailable' | 'supply_capacity' | 'invalid_supply' | 'progression_locked' | 'quest_not_ready' | 'quest_already_claimed' | 'daily_reward_claimed' | 'season_not_ready' | 'season_already_claimed' | 'prestige_not_ready' | 'processor_owned' | 'processor_required' | 'animal_processing_busy' | 'hatchery_owned' | 'hatchery_required' | 'poultry_feed_full' | 'animal_housing_full' | 'animal_treatment_unneeded' | 'animal_facility_required' | 'tractor_owned' | 'no_active_pests' | 'farmhand_unavailable' | 'farmhand_used' | 'command_id_reused' | 'stale_revision' | 'plot_occupied' | 'irrigation_already_installed' | 'plot_empty' | 'plot_queue_empty' | 'plot_queue_unchanged' | 'crop_not_ready' | 'crop_withered' | 'crop_not_withered' | 'crop_already_tended' | 'crop_already_mature' | 'insufficient_crop' | 'insufficient_coins' | 'parcel_already_owned' | 'parcel_not_owned' | 'world_parcel_unavailable' | 'world_parcel_disconnected' | 'livestock_capacity' | 'animal_not_owned' | 'animal_not_mature' | 'insufficient_animal_product' | 'animal_already_fed' | 'animal_already_watered' | 'animal_product_ready' | 'animal_not_fed' | 'product_not_ready' | 'breeding_in_progress' | 'breeding_not_started' | 'offspring_not_ready' | 'invalid_breeding_pair' | IndustryError | BakeryError | MillError | TownError | TownOrderError | CoastalError | 'regional_adaptation_unavailable' | 'regional_adaptation_owned' | LayoutError | KitchenError; state: FarmState };
 
 const starterParcelPrice = 5;
 const expansionPrice = 7;
@@ -209,6 +209,12 @@ function nextSalePrices(grades: CropGrades): Record<Crop, number> {
     crop, cropSalePrice(crop, grades[crop]),
   ])) };
 }
+/** How long a ripe crop stays fresh: after this it withers and gives no harvest. */
+export const cropFreshMilliseconds = 6 * 60 * 60 * 1000;
+export const witherTime = (readyAt: Date) => new Date(readyAt.getTime() + cropFreshMilliseconds);
+const withered = (plot: Pick<PlotRow, 'ready_at'> | null | undefined, now: Date) =>
+  Boolean(plot?.ready_at && now >= witherTime(plot.ready_at));
+
 const growthMilliseconds: Record<Crop, number> = {
   wheat: 60_000, corn: 90_000, rice: 120_000, vegetables: 45_000, potato: 75_000,
   barley: 105_000, soybean: 135_000, cotton: 150_000, sugarcane: 165_000, fruit: 180_000,
@@ -263,7 +269,8 @@ function readSavedState(state: SavedFarmState): FarmState {
       breeding: state.livestock.breeding ?? null,
       animals: state.livestock.animals.map((animal) => ({ ...animal, productReadyAt: animal.productReadyAt ?? null })),
     } : { animals: [], prices: animalPrices, capacity: animalCapacity, breeding: null, productPrices: animalProductPrices },
-    plot: state.plot ? { ...state.plot, crop: state.plot.crop ?? 'wheat' } : null,
+    plot: state.plot ? { ...state.plot, crop: state.plot.crop ?? 'wheat',
+      witherAt: witherTime(new Date(state.plot.readyAt)).toISOString() } : null,
   };
 }
 
@@ -301,7 +308,7 @@ function fieldCondition(plot: PlotRow, now: Date) {
   const health = Math.max(0, Math.min(100, plot.soil_nutrients + (plot.watered ? 15 : 0)
     + (plot.fertilized ? 10 : 0) - (pestActive ? 25 : 0)));
   const age = evaluationTime - planted.getTime();
-  const stage = now >= finish ? 'mature' : age >= 15_000 ? 'growing' : 'germinating';
+  const stage = plot.ready_at && withered(plot, now) ? 'withered' : now >= finish ? 'mature' : age >= 15_000 ? 'growing' : 'germinating';
   return { season, pestRisk, pestActive, health, stage, nutrients: plot.soil_nutrients,
     quality: health >= 85 ? 'high' : health >= 60 ? 'standard' : 'low' };
 }
@@ -339,6 +346,7 @@ function harvestAmount(plot: PlotRow | undefined, now: Date, blocks = 100) {
 function plotState(plot: PlotRow | undefined, now: Date, blocks = 100): PlotState {
   if (!plot?.planted_at || !plot.ready_at || !plot.planted_crop) return null;
   return { condition: fieldCondition(plot, now), crop: plot.planted_crop, plantedAt: plot.planted_at.toISOString(), readyAt: plot.ready_at.toISOString(),
+    witherAt: witherTime(plot.ready_at).toISOString(), ...(withered(plot, now) ? { withered: true as const } : {}),
     ...(plot.watered ? { watered: true } : {}), ...(plot.fertilized ? { fertilized: true } : {}),
     ...(plot.queued_crop ? { queuedCrop: plot.queued_crop } : {}),
     ...(plot.seed_batch_id ? { seedBatchId: plot.seed_batch_id } : {}),
@@ -735,7 +743,7 @@ export class FarmStore {
     const commandCrop = command.action === 'plant' ? command.crop ?? 'wheat' : command.crop ?? null;
     const isCareCommand = command.action === 'water' || command.action === 'fertilize' || command.action === 'treat_pests';
     const isQueueCommand = command.action === 'queue_crop' || command.action === 'clear_crop_queue';
-    const isPlotCommand = command.action === 'plant' || command.action === 'harvest' || isCareCommand || isQueueCommand || command.action === 'install_irrigation' || command.action === 'hire_farmhand';
+    const isPlotCommand = command.action === 'plant' || command.action === 'harvest' || command.action === 'clear_withered' || isCareCommand || isQueueCommand || command.action === 'install_irrigation' || command.action === 'hire_farmhand';
     const plotId = isPlotCommand ? command.plotId ?? 'starter' : null;
     const animalId = command.animalId?.toLowerCase() ?? null;
     const partnerId = command.partnerId?.toLowerCase() ?? null;
@@ -747,7 +755,7 @@ export class FarmStore {
       : isKitchenCommand ? kitchenRequest(command as Parameters<typeof kitchenRequest>[0]) : null;
     if (previous) {
       const previousCrop = previous.crop ?? (previous.action === 'plant' ? 'wheat' : null);
-      const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'].includes(previous.action) ? 'starter' : null);
+      const previousPlot = previous.plot_id ?? (['plant', 'harvest', 'clear_withered', 'water', 'fertilize', 'queue_crop', 'clear_crop_queue', 'install_irrigation', 'hire_farmhand', 'treat_pests'].includes(previous.action) ? 'starter' : null);
       if (previous.action !== command.action || previous.expected_revision !== command.expectedRevision ||
           previousCrop !== commandCrop || previousPlot !== plotId || previous.animal_species !== (command.species ?? null) ||
           previous.animal_id !== animalId || previous.partner_id !== partnerId ||
@@ -781,6 +789,11 @@ export class FarmStore {
     if (command.action === 'harvest') {
       if (!plot?.ready_at) return { ok: false, code: 'plot_empty', state };
       if (now < plot.ready_at) return { ok: false, code: 'crop_not_ready', state };
+      if (withered(plot, now)) return { ok: false, code: 'crop_withered', state };
+    }
+    if (command.action === 'clear_withered') {
+      if (!plot?.ready_at) return { ok: false, code: 'plot_empty', state };
+      if (!withered(plot, now)) return { ok: false, code: 'crop_not_withered', state };
     }
     if (isQueueCommand) {
       if (!plot?.planted_crop) return { ok: false, code: 'plot_empty', state };
@@ -1387,6 +1400,7 @@ export class FarmStore {
         if (harvesting) {
           if (!farm.ready_at || !expansion.ready_at) return { ok: false, code: 'plot_empty', state };
           if (now < farm.ready_at || now < expansion.ready_at) return { ok: false, code: 'crop_not_ready', state };
+          if (withered(farm, now) || withered(expansion, now)) return { ok: false, code: 'crop_withered', state };
         } else if (farm.ready_at || expansion.ready_at) {
           return { ok: false, code: 'plot_occupied', state };
         }
@@ -1514,6 +1528,11 @@ export class FarmStore {
           coinDelta = plot.reserved_seed_coins - queueCoins;
         }
         if (command.action === 'harvest' && plotId) stock?.releaseQueue(plotId, false);
+        // Clearing a withered field leaves it empty and gives back a queued crop's seed.
+        if (command.action === 'clear_withered' && plot && plotId) {
+          stock?.releaseQueue(plotId, true);
+          coinDelta = plot.reserved_seed_coins;
+        }
         if (farm.coins + coinDelta < 0) return { ok: false, code: 'insufficient_coins', state };
         if (coinDelta !== 0) reason = coinDelta < 0 ? 'seed_purchase' : 'seed_refund';
         const times: PlotRow = isCareCommand && plot ? {
